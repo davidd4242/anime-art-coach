@@ -19,6 +19,7 @@ from colorfix import load_image, load_source, save_image, white_balance
 from cuffs import finish_cuffs
 import denoise_stage
 import detail_protection
+import paint_structure
 from layers import decompose, light_direction, rebuild_shadows, attach_reflections, cloth_ink, matte_fill_light
 from masks import (line_mask, l0_smooth, segment_regions, region_stats, classify_regions,
                    group_materials, group_kinds, material_features, classify_material,
@@ -258,6 +259,8 @@ def run(path, out_dir=None, preset="artist", strength=None, budget=None,
             attenuate_blush(stack, img, labels, kinds, stats, base_face, eyes, blush_protect, strength, profiles)
         if highlight == "artist" and protect_eyes and mask is None:
             whiten_eye_catchlights(img, stack, eyes, strength, external_protect)
+    if daily and strength > 0:
+        paint_structure.finish(raw, stack, img, sil, protect, strength, highlight == "artist")
     if hard_protect is not None:
         # Rendering can use neighbouring colours. Keep explicit hard protection through the layer stack.
         stack.flat[hard_protect] = source_stack.flat[hard_protect]
