@@ -16,7 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = '64d346d9ba2cc4101ba022b6c109d3ca5814f91a'
 BOXES = {'sleeve': (330, 820, 480, 1010), 'apron': (400, 860, 620, 1100),
          'bangs': (430, 300, 700, 470)}
+R6 = '5ecb1bf02a616993aa570b6df8b882a9d9bc39a4'
 STRENGTHS = (1., .65)
+CLASSES = ('wash', 'pale_fold', 'strand', 'island')
 
 
 def lab(rgb):
@@ -113,7 +115,7 @@ def panel(images, path, box=None):
     w, h = tiles[0].size
     sheet = Image.new('RGB', (3*w, h+24), 'white')
     draw = ImageDraw.Draw(sheet)
-    for i, (tile, label) in enumerate(zip(tiles, ('Source', '64d346d', 'R6'))):
+    for i, (tile, label) in enumerate(zip(tiles, ('Source', '64d346d', 'R6b'))):
         sheet.paste(tile, (w*i, 24), tile.getchannel('A'))
         draw.text((w*i+8, 5), label, fill='black')
     sheet.save(path)
@@ -144,12 +146,54 @@ def measure(images, localized):
     return rows
 
 
-def render(script, source, strength, dest):
+def change_stats(delta, visible):
+    magnitude = np.abs(delta).max(axis=2)[visible]
+    if not magnitude.size:
+        return dict(mean_max_rgb=None, fraction_gt8=None, fraction_gt20=None)
+    return dict(mean_max_rgb=float(magnitude.mean()), fraction_gt8=float((magnitude > 8).mean()),
+                fraction_gt20=float((magnitude > 20).mean()))
+
+
+def comparison(images, r6_image, mask_image):
+    source, baseline, current, r6 = [np.asarray(im, dtype=np.int16)
+                                     for im in (*images, r6_image)]
+    if mask_image.mode != 'P' or mask_image.size != images[0].size:
+        raise ValueError('invalid indexed structure mask')
+    flags = np.asarray(mask_image)
+    if r6.shape != source.shape or not np.array_equal(r6[..., 3], source[..., 3]):
+        raise ValueError('R6 dimensions or alpha differ from source')
+    if flags.max() > 15:
+        raise ValueError('unknown paint structure class')
+    visible = source[..., 3] > 0
+    base_delta, r6_delta, new_delta = [im[..., :3] - source[..., :3] for im in (baseline, r6, current)]
+    strongest = np.abs(base_delta).argmax(axis=2)[..., None]
+    old, new = (np.take_along_axis(delta, strongest, axis=2)[..., 0] for delta in (base_delta, new_delta))
+    eligible = visible & (np.abs(old) > 8)
+    retained = (np.sign(new) == np.sign(old)) & (np.abs(new) > 8) & (2*np.abs(new) >= np.abs(old))
+    def counts(selection):
+        total = int(np.count_nonzero(selection))
+        kept = int(np.count_nonzero(selection & retained))
+        return dict(eligible=total, kept=kept, fraction=kept/total if total else None)
+    difference = np.max(np.abs(new_delta-base_delta), axis=2)
+    return dict(change_vs_source={name: change_stats(delta, visible) for name, delta in
+                                  zip(('baseline', 'r6', 'r6b'), (base_delta, r6_delta, new_delta))},
+                retention_all=counts(eligible), retention_outside=counts(eligible & (flags == 0)),
+                baseline_difference_mean=float(difference[visible].mean()) if visible.any() else None,
+                unequal_outside_pixels=int(np.count_nonzero((difference > 0) & (flags == 0))),
+                visible_pixels=int(visible.sum()),
+                mask_coverage={name: float(np.count_nonzero(visible & ((flags & (1 << bit)) > 0))
+                                           / max(1, visible.sum())) for bit, name in enumerate(CLASSES)},
+                mask_union_fraction=float(np.count_nonzero(visible & (flags > 0)) / max(1, visible.sum())))
+
+
+def render(script, source, strength, dest, keep_mask=False):
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         subprocess.run([sys.executable, str(script), str(source), '-o', tmp, '--preset', 'artist',
                         '--strength', str(strength)], check=True)
         seconds = json.loads((Path(tmp)/'report.json').read_text())['seconds']
         shutil.copyfile(Path(tmp)/'result.png', dest)
+        if keep_mask:
+            shutil.copyfile(Path(tmp)/'debug_paint_structure.png', dest.parent/'debug_paint_structure.png')
     return seconds
 
 
@@ -158,13 +202,19 @@ def digest(path):
 
 
 def save_metrics(summary, destination):
-    for rows in summary['cases'].values():
+    for name, rows in summary['cases'].items():
         for row in rows.values():
             base, current = row['baseline'], row['current']
             checks = {'alpha_equal': current['alpha_equal'],
                       'size_equal': base['size'] == current['size']}
-            if current['size'] == [1125, 2000]:
-                checks['within_time_budget'] = row['time_ratio'] <= 1.3
+            checks['within_time_budget'] = row['time_ratio'] <= 1.3
+            checks['outside_identical'] = row['unequal_outside_pixels'] == 0
+            for key, threshold in [('retention_all', .70), ('retention_outside', .85)]:
+                fraction = row[key]['fraction']
+                checks[key] = fraction is None or fraction >= threshold
+            if name in ('momo', 'starfish'):
+                checks['public_difference'] = row['baseline_difference_mean'] <= 1
+                checks['public_retention'] = row['retention_all']['fraction'] >= .90
             if 'new_hard_edges' in current:
                 checks.update(sleeve_edges_near_zero=current['new_hard_edges'] <= 5,
                               apron_contrast=current['pale_std_ratio'] >= .70,
@@ -181,7 +231,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--baseline-only', action='store_true')
     mode.add_argument('--reuse-baseline', action='store_true')
+    parser.add_argument('--r6-output', type=Path,
+                        help='reuse prior R6 PNGs and their source-bound baseline manifest')
     args = parser.parse_args()
+    if args.r6_output and args.r6_output.resolve() == args.output.resolve():
+        parser.error('R6 history must be separate from the output')
     sources = sorted(args.samples.glob('*.png'))
     if not sources:
         parser.error('no sample PNGs')
@@ -189,17 +243,27 @@ def main():
     public = [ROOT/'examples'/name for name in ('momo.png', 'starfish.png')]
     if len({p.stem for p in sources+public}) != len(sources+public):
         parser.error('each source must have a distinct stem')
-    summary = dict(baseline_commit=BASE, boxes_xyxy=BOXES, cases={},
+    summary = dict(baseline_commit=BASE, r6_commit=R6, boxes_xyxy=BOXES, cases={},
+                   comparison_domain='alpha > 0; RGB max absolute channel in 8-bit codes',
+                   retention_definition='at baseline strongest absolute channel (RGB tie order), '
+                       'same sign, >8 codes and >=50% of baseline amplitude',
+                   mask_encoding={name:1 << i for i, name in enumerate(CLASSES)},
                    thresholds=dict(hard_edge='Sobel Lab magnitude >5 and >source+3',
                        pale='source L* >=72 and C* <=14', strand='coherent bright ridge, >=70% source relief',
                        spot='8-connected, <=40 px, ring deltaE76 >15 only after rendering',
                        weakened='source bright island, mean relief drops >=15% and >=1 L*, mean L* drops >=1'))
     with tempfile.TemporaryDirectory() as checkout:
-        baseline = Path(checkout)/'scripts'/'redraw.py'
+        def checkout_script(commit):
+            directory = Path(checkout)/commit
+            directory.mkdir()
+            archive = directory/'scripts.tar'
+            subprocess.run(['git', '-C', str(ROOT), 'archive', '-o', str(archive), commit, 'scripts'], check=True)
+            shutil.unpack_archive(archive, directory)
+            return directory/'scripts'/'redraw.py'
         if not args.reuse_baseline:
-            archive = Path(checkout)/'base.tar'
-            subprocess.run(['git', '-C', str(ROOT), 'archive', '-o', str(archive), BASE, 'scripts'], check=True)
-            shutil.unpack_archive(archive, checkout)
+            baseline = checkout_script(BASE)
+        if not args.r6_output and not args.baseline_only:
+            r6_script = checkout_script(R6)
         for source in sources + public:
             rows = summary['cases'][source.stem] = {}
             for strength in STRENGTHS:
@@ -219,12 +283,25 @@ def main():
                     meta.write_text(json.dumps(info)+'\n')
                 if args.baseline_only:
                     continue
-                elapsed = render(ROOT/'scripts/redraw.py', source, strength, current_png)
+                r6_png = dest/'r6.png'
+                if args.r6_output:
+                    history = args.r6_output/source.stem/f'{strength:g}'
+                    historical_meta = json.loads((history/'baseline.json').read_text())
+                    for key in ('commit', 'source', 'strength', 'result'):
+                        if historical_meta[key] != info[key]:
+                            raise ValueError(f'R6 reference mismatch at {history}: {key}')
+                    shutil.copyfile(history/'current.png', r6_png)
+                else:
+                    render(r6_script, source, strength, r6_png)
+                elapsed = render(ROOT/'scripts/redraw.py', source, strength, current_png, keep_mask=True)
                 images = []
                 for path in (source, base_png, current_png):
                     with Image.open(path) as im:
                         images.append(im.convert('RGBA'))
                 row = measure(images, source.stem == 'restyle-c' and images[0].size == (1125, 2000))
+                with Image.open(r6_png) as r6_image, Image.open(dest/'debug_paint_structure.png') as mask:
+                    row.update(comparison(images, r6_image.convert('RGBA'), mask))
+                row['r6_sha256'] = digest(r6_png)
                 row['baseline']['seconds'], row['current']['seconds'] = info['seconds'], elapsed
                 row['time_ratio'] = elapsed/info['seconds']
                 rows[f'{strength:g}'] = row

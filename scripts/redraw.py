@@ -259,8 +259,6 @@ def run(path, out_dir=None, preset="artist", strength=None, budget=None,
             attenuate_blush(stack, img, labels, kinds, stats, base_face, eyes, blush_protect, strength, profiles)
         if highlight == "artist" and protect_eyes and mask is None:
             whiten_eye_catchlights(img, stack, eyes, strength, external_protect)
-    if daily and strength > 0:
-        paint_structure.finish(raw, stack, img, sil, protect, strength, highlight == "artist")
     if hard_protect is not None:
         # Rendering can use neighbouring colours. Keep explicit hard protection through the layer stack.
         stack.flat[hard_protect] = source_stack.flat[hard_protect]
@@ -300,6 +298,16 @@ def run(path, out_dir=None, preset="artist", strength=None, budget=None,
     if auto_skin_ridges and strength > 0 and highlight == "artist" and mask is None:
         import auto_ridges
         ridge_info = auto_ridges.apply(stack, src, alpha, detail_weight, strength)
+    structure = np.zeros(sil.shape, np.uint8)
+    if daily and strength > 0:
+        allowed = np.ones(sil.shape, bool) if alpha is None else alpha > 0
+        if detail_weight is not None:
+            allowed &= detail_weight < 1
+        if override is not None:
+            allowed &= override < 1
+        hair = paint_structure.hair_context(gmap, materials, face, eyes)
+        structure = paint_structure.finish(raw, stack, img, allowed, hair, strength)
+    paint_structure.write_mask(directory / "debug_paint_structure.png", structure)
     stack.write(directory, alpha, src)
     result = stack.composite()
     if alpha is None:
@@ -330,6 +338,12 @@ def run(path, out_dir=None, preset="artist", strength=None, budget=None,
                                        "carried_from_input": previous_weight is not None,
                                        "active_pixels": int(np.count_nonzero(detail_weight))},
               "seconds": round(time.perf_counter() - start, 2)}
+    visible_pixels = structure.size if alpha is None else int(np.count_nonzero(alpha))
+    report["paint_structure"] = {
+        "visible_pixels": visible_pixels,
+        "class_bits": {name: 1 << i for i, name in enumerate(paint_structure.CLASSES)},
+        "class_fractions": {name: np.count_nonzero(structure & (1 << i)) / max(visible_pixels, 1)
+                            for i, name in enumerate(paint_structure.CLASSES)}}
     if detail_weight is not None and detail_weight.any():
         info = report["detail_preservation"]
         info["result_sha256"] = detail_protection.file_digest(directory / "result.png")
