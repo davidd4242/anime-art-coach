@@ -13,6 +13,7 @@ import detail_protection
 import numpy as np
 import studio_models
 from colorfix import load_source
+from eye_study import study_windows
 from layers import light_direction
 from paint_study import gray, measure, outline_ratio, read_studies, separate_reflections
 from PIL import Image, ImageDraw
@@ -187,6 +188,7 @@ def run(
     study_only=False,
     strength=1.0,
     part_guide=None,
+    eye_boxes=(),
 ):
     start = time.perf_counter()
     source, directory = Path(source), Path(directory)
@@ -199,6 +201,8 @@ def run(
     src, alpha = load_source(source)
     size = src.shape[1::-1]
     grid = Grid(*size)
+    for addr in eye_boxes:
+        grid.box(addr)
     for kind, addr in fixes:
         if kind not in ("glare", "shade", "ink"):
             raise ValueError(f"Unknown repair {kind}. Choose glare, shade or ink.")
@@ -243,6 +247,7 @@ def run(
     study = measure(stack, geometry, opaque & visible, digest, labels, reviewed)
     write_json(directory / "study.json", study)
     ratio, outline_refs = outline_ratio(study, studies)
+    part_names = {p["id"]: p["part"] for p in parts}
     chart.save(directory / "parts.png")
     Image.fromarray(ids).save(directory / "parts_id.png")
     grid_image = grid.draw(preview)
@@ -262,6 +267,8 @@ def run(
         },
     )
 
+    eye_guard, studies_of_eyes = study_windows(src, grid, eye_boxes, parts, directory, padding, alpha)
+    locked |= eye_guard
     protected, edge_protected = protection_masks(
         source, src, alpha, geometry, depth, labels, opaque, visible, explicit, locked
     )
@@ -306,7 +313,13 @@ def run(
                 svg, brush, opacity, info = ink_bridge(patch)
             else:
                 svg, brush, opacity, info = tone(
-                    patch, action, geometry.materials, study, studies, automatic=selection is not None
+                    patch,
+                    action,
+                    geometry.materials,
+                    study,
+                    studies,
+                    automatic=selection is not None,
+                    part_names=part_names,
                 )
         except Skip as err:
             rec.update(status="review", reason=str(err))
@@ -349,6 +362,7 @@ def run(
         "light_to_source_xy": light.tolist(),
         "light_confidence": certainty,
         "detection": detection,
+        "eye_windows": len(studies_of_eyes),
         "patches": records,
         "changed_pixels": int(changed.sum()),
         "seconds": round(time.perf_counter() - start, 2),

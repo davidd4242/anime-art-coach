@@ -38,6 +38,7 @@ def run_args(args):
         "strength": args.strength,
         "models": args.models,
         "part_guide": args.part_guide,
+        "eye_boxes": args.eye_box,
     }
     options = {k: v for k, v in options.items() if v is not None}
     if options and not args.studio:
@@ -64,6 +65,12 @@ def arguments(parser):
     group.add_argument("--reference", type=Path, action="append", help="reference study.json (repeatable)")
     group.add_argument("--models", type=Path, help="directory prepared by scripts/studio_models.py")
     group.add_argument("--protect", type=Path, help="source-sized matte, nonblack is protected")
+    group.add_argument(
+        "--eye-box",
+        action="append",
+        metavar="REGION",
+        help="study and protect one eye (repeatable), accepts same coordinates as --fix",
+    )
     group.add_argument("--part-guide", type=Path, help="source-bound reviewed part polygons (JSON)")
     group.add_argument("--strength", type=float, help="0..1 local opacity")
     group.add_argument("--padding", type=float, help="margin per side, 0.20 < ratio <= 2 (default 0.25)")

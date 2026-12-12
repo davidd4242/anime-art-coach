@@ -8,6 +8,7 @@ from itertools import combinations
 
 import cv2
 import numpy as np
+from paint_guards import structural_marks
 from paint_study import detail_floor, gray
 from PIL import Image
 from skimage.morphology import skeletonize
@@ -104,7 +105,7 @@ def gradient_svg(mask, sample, rgb):
     return document(mask.shape, body), mask
 
 
-def tone(patch, action, materials, study, references, automatic):
+def tone(patch, action, materials, study, references, automatic, part_names=None):
     radius = patch.radius
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
     value = cv2.GaussianBlur(gray(patch.rgb), (0, 0), 0.7)
@@ -120,11 +121,19 @@ def tone(patch, action, materials, study, references, automatic):
     )
     group, part = map(int, pairs[counts.argmax()])
     material = materials.get(group, "unknown")
+    name = (part_names or {}).get(part)
+    hair = name in ("hair", "braid", "bangs") or material == "hair"
+    if hair:
+        material = "hair"
     if automatic and (material != "skin" or counts.max() < 0.85 * initial.sum()):
         raise Skip("uncertain material or part boundary")
     surface = free & (patch.groups == group) & (patch.parts == part)
     centre_z = float(np.median(patch.depth[surface & initial]))
     surface &= abs(patch.depth - centre_z) <= 0.09
+    guard, evidence = structural_marks(value, surface, initial, radius, hair)
+    surface &= ~guard
+    if (initial & surface).sum() < 4 and guard.any():
+        raise Skip("intentional hair ribbon or cast-shadow boundary")
     floor, n_refs = detail_floor(study, references, material, action)
     strong = surface & initial & (signal > floor / 255)
     if strong.sum() < 4:
@@ -156,6 +165,7 @@ def tone(patch, action, materials, study, references, automatic):
             "reference_count": n_refs,
             "residual_codes": round(floor, 3),
             "sample_pixels": int(sample.sum()),
+            "structural_guard": evidence,
         },
     )
 
