@@ -14,7 +14,12 @@ def structural_marks(value, surface, initial, radius, hair):
     Both samples must come from the same visible plane.
     """
     step = max(2, round(0.78 * radius))
-    smooth = cv2.GaussianBlur(value, (0, 0), max(0.75, 0.24 * radius))
+    # A blur applied before masking pulls dark ink (e.g. a hem) into the skin
+    # five pixels away. Normalize by the blur of the same allowed surface.
+    sigma = max(0.75, 0.24 * radius)
+    weights = surface.astype(np.float32)
+    mass = cv2.GaussianBlur(weights, (0, 0), sigma)
+    smooth = cv2.GaussianBlur(weights * value, (0, 0), sigma) / np.maximum(mass, 1e-6)
     protected = np.zeros(value.shape, bool)
     y, x = np.nonzero(initial & surface)
     for dx, dy in (
@@ -28,7 +33,8 @@ def structural_marks(value, surface, initial, radius, hair):
         )
         j, i = y[valid], x[valid]
         left, right = (j - dy, i - dx), (j + dy, i + dx)
-        keep = surface[left] & surface[right] & (np.abs(smooth[left] - smooth[right]) > 0.055)
+        valid_banks = surface[left] & surface[right] & (mass[left] >= 0.60) & (mass[right] >= 0.60)
+        keep = valid_banks & (np.abs(smooth[left] - smooth[right]) > 0.055)
         protected[j[keep], i[keep]] = True
     step_pixels = int(protected.sum())
     if hair:

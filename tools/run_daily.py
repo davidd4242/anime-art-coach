@@ -39,11 +39,17 @@ def run_args(args):
         "models": args.models,
         "part_guide": args.part_guide,
         "eye_boxes": args.eye_box,
+        "auto_eyes": args.auto_eyes,
     }
     options = {k: v for k, v in options.items() if v is not None}
-    if options and not args.studio:
+    if (options or args.ora) and not args.studio:
         raise ValueError("Local repair arguments require --studio.")
-    return render(args.input, args.output, args.passes, studio_options=options if args.studio else None)
+    output = render(args.input, args.output, args.passes, studio_options=options if args.studio else None)
+    if args.ora:
+        from export_ora import export
+
+        export(args.input, output.parent, output.with_suffix(".ora"))
+    return output
 
 
 def arguments(parser):
@@ -54,6 +60,7 @@ def arguments(parser):
     group.add_argument(
         "--studio", action="store_true", help="extract five maps and repair only local targets"
     )
+    group.add_argument("--ora", action="store_true", help="also export result.ora for Krita")
     group.add_argument("--study-only", action="store_true", default=None, help="analyse without painting")
     group.add_argument(
         "--fix",
@@ -65,6 +72,12 @@ def arguments(parser):
     group.add_argument("--reference", type=Path, action="append", help="reference study.json (repeatable)")
     group.add_argument("--models", type=Path, help="directory prepared by scripts/studio_models.py")
     group.add_argument("--protect", type=Path, help="source-sized matte, nonblack is protected")
+    group.add_argument(
+        "--auto-eyes",
+        action="store_true",
+        default=None,
+        help="locate and protect eyes from facial landmarks (requires eye model pack)",
+    )
     group.add_argument(
         "--eye-box",
         action="append",

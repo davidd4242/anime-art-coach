@@ -26,6 +26,37 @@ def png(path):
         return np.array(im)
 
 
+def verify_layers(path, original, expected):
+    import xml.etree.ElementTree as ET
+    from io import BytesIO
+    from zipfile import ZIP_STORED, ZipFile
+
+    with ZipFile(path) as archive:
+        first = archive.infolist()[0]
+        assert first.filename == "mimetype" and first.compress_type == ZIP_STORED
+        assert archive.read(first) == b"image/openraster"
+        canvas = ET.fromstring(archive.read("stack.xml"))
+        groups = [g for g in canvas.find("stack") if g.get("visibility") == "visible"]
+        assert len(groups) == 1
+
+        def image(name):
+            with Image.open(BytesIO(archive.read(name))) as im:
+                return np.array(im.convert("RGBA"))
+
+        actual = image(groups[0][-1].get("src"))
+        np.testing.assert_array_equal(actual, original)
+        for layer in reversed(groups[0][:-1]):
+            assert layer.get("composite-op") == "svg:src-atop"
+            stroke = image(layer.get("src"))
+            assert np.isin(stroke[..., 3], [0, 255]).all()
+            use = stroke[..., 3] > 0
+            x, y = int(layer.get("x")), int(layer.get("y"))
+            h, w = stroke.shape[:2]
+            actual[y : y + h, x : x + w][use, :3] = stroke[use, :3]
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(image("mergedimage.png"), expected)
+
+
 def verify(source, folder):
     """Use only the emitted vectors, masks and pristine source. No models required."""
     report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
@@ -50,6 +81,22 @@ def verify(source, folder):
         assert ids[y, x] == rec["id"] and grid.locate(x, y) == rec["grid"]
     depth = png(folder / "original_layers/layer_depth.png")
     assert depth.dtype == np.uint16 and depth.shape == changed.shape
+    if report.get("eye_windows", 0):
+        eyes = json.loads((folder / "eyes.json").read_text(encoding="utf-8"))
+        assert len(eyes["eyes"]) == report["eye_windows"]
+        protection = png(folder / "protected.png")
+        for index, rec in enumerate(eyes["eyes"], 1):
+            x0, y0, x1, y1 = rec["box"]
+            assert protection[y0:y1, x0:x1].all() and not changed[y0:y1, x0:x1].any()
+            zones = png(folder / f"eyes/{index:03d}/zones.png")
+            assert zones.shape == (y1 - y0, x1 - x0) and zones.max() <= 5
+            if rec["status"] == "review":
+                assert not zones.any() and "pupil_xy" not in rec
+            if "pupil_xy" in rec:
+                x, y = rec["pupil_xy"]
+                assert x0 <= x < x1 and y0 <= y < y1 and grid.locate(int(x), int(y)) == rec["pupil_cell"]
+    if (folder / "result.ora").exists():
+        verify_layers(folder / "result.ora", original, result)
     replay = original.copy()
     for patch in report["patches"]:
         path = folder / patch["folder"]

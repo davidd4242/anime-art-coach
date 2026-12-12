@@ -21,6 +21,29 @@ Windows 可用 `py -3.11 -m venv .venv`，之后用 `.venv\Scripts\python.exe` �
 
 下载器固定版本并核对 SHA-256，总量约 209 MB。用 `python scripts/studio_models.py 自选目录` 下载到其他位置后，运行时加 `--models 自选目录`。文件缺失或摘要错误时会停止。请查看 [Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf)、[深度 ONNX 版本](https://huggingface.co/onnx-community/depth-anything-v2-small)、[SegFormer 衣物分割模型说明和许可](https://huggingface.co/mattmdjaga/segformer_b2_clothes#license)和[部位 ONNX 版本](https://huggingface.co/Xenova/segformer_b2_clothes)。矢量图由 [resvg-py](https://pypi.org/project/resvg-py/) 在 CPU 上渲染。
 
+## 从眼区定位到 Krita 分层
+
+自动定位是显式选项。默认的四层分解和局部修复仍只需上面两个模型。若本地已有 `models/studio/face.onnx` 和 `models/studio/eye_landmarks.onnx`，可直接跳到第二行。第一行用 [uv](https://docs.astral.sh/uv/) 的隔离 Python 3.12 环境准备模型，会下载 PyTorch 和构建依赖。普通渲染继续使用 Python 3.11。SHA-256 不符时停止，避免加载未知模型。
+
+```sh
+uv run --script tools/prepare_eye_models.py
+python adapters/codex/run.py examples/momo.png runs/eye --studio --auto-eyes --ora
+python tests/verify_studio.py --run examples/momo.png runs/eye/pass-1
+```
+
+- `--auto-eyes` 用 [deepghs 人脸检测器](https://huggingface.co/deepghs/anime_face_detection) 定位画面中的脸，再用 [hysts 的 HRNetV2](https://huggingface.co/hysts/anime-face-detector-hrnetv2) 估计两组眼睑关键点。热图峰值只反映检测响应，并非正确率。闭合、过窄或证据不足的眼区保持保护，不补画瞳孔。多人、重叠、眼镜与侧脸可能漏检。
+- 可重复加 `--eye-box 左,上,右,下` 或 `--eye-box B1.d4` 指定单眼，单独使用时无需自动定位模型。明确的眼框优先，自动框次之，部位标注中的 eye 多边形提供备用框。叠加使用时锁定这些范围的并集。宽泛的部位框可能连同头发一起锁定。
+- `eye_locations.png` 标出眼睑和稳定候选中心。`eyes.json` 的 `pupil_xy` 是原稿坐标。各 `eyes/NNN/` 下的 source 和 overlay 含四边参考范围，zones.png 仅含单眼框，0–5 对应未分配、虹膜色、上部暗面、下部亮面、瞳孔候选、高光候选。区域是像素估计，不能等同于画师实际图层。
+- `stable` 表示调整取景后中心仍然接近。最多取 7 个框，至少 4 个且至少 70% 有候选，中心与中位点距离以及候选距离的第 90 百分位均需在容差内。容差取 1.5 像素和框短边 3.5% 中较大者。`inspect` 留待检查，`unresolved` 表示没有可靠位置。没有检测到眼区时，报告的 eye_windows 为零。
+- `--ora` 输出 `pass-1/result.ora`。用 Krita 打开，成图组内每段补笔都能单独开关。只看原稿分层时隐藏成图组并打开原稿分层组。绘画层继承透明度，使用正片叠底与滤色。眼部分析和定位图默认隐藏。其他 OpenRaster 阅读器对透明度继承的支持可能不同。[Krita 格式说明](https://docs.krita.org/en/general_concepts/file_formats/file_ora.html)与[图层规范](https://www.openraster.org/baseline/layer-stack-spec.html)。
+- 工程中的补笔是 SVG 渲染后的局部像素层。原始曲线保留在 patches 目录。单独导出已有的运行目录可用 `python tools/export_ora.py 原稿.png 运行目录/pass-1 作品.ora`。输出必须是新文件。透明区域的隐藏 RGB 请以 result.png 为准。
+
+## 阅读参考工程
+
+`python tools/layer_index.py A.clip B.clip -o layers.json` 只输出层级、混合编号、可见性和透明度，不修改工程。CLIP 使用容器内的 SQLite 元数据，需要支持 deserialize 的 Python，读取第一张画布。PSD 和 PSB 可用独立环境安装 `psd-tools==1.28.0` 后同样索引。层名是原作者的命名，供查阅用。不要把有私密层名的输出直接公开。
+
+`--reference` 还接受一个内嵌多个统计记录的 JSON。格式为 `{"schema":"paint-library-1","studies":[...]}`。每项是完整的 study.json，可补充 series 和 original_sha256。文件不会触发网络或读取其中指定的路径。每项只影响具有观测依据的材质和线宽。不同系列权重相同，尤其适合将同一构图的多个时间或调色版本归组。
+
 ## 先看画师如何处理同一种材质
 
 [isuZu 的明暗示范](https://tips.clip-studio.com/en-us/articles/941)先按底色分区画投影，再退回全图检查光向和色调。[Laovaan 的头发示范](https://www.clipstudio.net/how-to-draw/archives/171638)把大范围渐变和顺发束的硬边分开处理。本模式依此区分平稳底色、窄亮纹、遮挡边和笔触走向。单张合成图的原始图层和实际笔顺没有唯一解。
@@ -34,7 +57,7 @@ python adapters/codex/run.py examples/starfish.png runs/target --studio \
 ```
 
 - `study.json` 记录各材质的有效样本、阴影和亮部面积占比、阴影 RGB 降幅、窄亮暗纹对比度，以及按短边归一化的各类线宽。
-- 可以重复传入 `--reference`。按源文件摘要去重并排除本图。亮暗纹以同材质参考的第 90 百分位读数的中位数为依据，保留四分之一本图权重，限制到 0.4–4 个亮度级。轮廓参考最多影响内侧描线宽度 20%。色彩始终取自当前裁片。没有对应参考时只用本图。不会更新模型权重。
+- 可以重复传入 `--reference`。按源文件摘要去重。带 `series` 的同系列只计一次中位数，目标图或其原件摘要命中时排除该系列。亮暗纹以同材质参考的第 90 百分位读数的中位数为依据，保留四分之一本图权重，限制到 0.4–4 个亮度级。轮廓参考最多影响内侧描线宽度 20%。色彩始终取自当前裁片。没有对应参考时只用本图。不会更新模型权重。
 - 先标定想保留的硬边和想修复的断点。拿另一张没有用于选参数的作品看整图，再核对同位置的裁片。服装换色、金属高光和眼睛反光需要分别判断。
 
 ## 按处理顺序检查文件
@@ -77,3 +100,6 @@ python adapters/codex/run.py examples/starfish.png runs/by-box --studio \
 ## 本地验证
 
 `python tests/verify_studio.py` 检查网格互逆、外扩边界、摘要绑定、参考聚合、分层复合、深度保护、补线和渐变。追加 `--run 原稿 pass-1目录` 会独立渲染各 SVG，按导出的蒙版从原稿复原结果，逐像素检查透明度、禁改区、分层和裁片。测试只读取可信的本机运行目录。另用 `python tests/verify_ornaments.py` 核对原有装饰保护。
+
+
+结构保护在同材质、同部位、相近深度内归一化滤波，避开邻近描线。跨明暗台阶的笔触和连续狭长的发束高光会被保留。轮廓短段只有在与可靠长段相邻、部位有共同支持、内部填色与深度连续且没有跨过人工标注时，才允许在标签缺口处延续。没有写入平稳间隔。运行 `python tests/test_painter.py` 可检查这些规则及眼区定位。

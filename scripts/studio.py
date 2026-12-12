@@ -10,6 +10,7 @@ import auto_ridges
 import contour_repair
 import cv2
 import detail_protection
+import eye_locator
 import numpy as np
 import studio_models
 from colorfix import load_source
@@ -38,7 +39,7 @@ def plate_for_models(rgb, alpha):
     return im
 
 
-def targets(src, alpha, grid, fixes, ids, depth):
+def targets(src, alpha, grid, fixes, ids, depth, groups, reviewed):
     if fixes:
         return [(kind, grid.box(addr), None, addr) for kind, addr in fixes], None
     mask, _, count, selected = auto_ridges.paired_mask(src, alpha)
@@ -52,7 +53,7 @@ def targets(src, alpha, grid, fixes, ids, depth):
         yy, xx = np.nonzero(region)
         anchor = np.argmin((xx - w / 2) ** 2 + (yy - h / 2) ** 2)
         jobs.append(("glare", box, region, grid.locate(x + int(xx[anchor]), y + int(yy[anchor]))))
-    edges = contour_repair.traces(src, alpha, ids, depth)
+    edges = contour_repair.traces(src, alpha, ids, depth, groups, reviewed)
     for edge in edges:
         x, y = map(int, edge.path[len(edge.path) // 2])
         jobs.append(("contour", edge.box, edge, grid.locate(x, y)))
@@ -189,6 +190,7 @@ def run(
     strength=1.0,
     part_guide=None,
     eye_boxes=(),
+    auto_eyes=False,
 ):
     start = time.perf_counter()
     source, directory = Path(source), Path(directory)
@@ -197,6 +199,7 @@ def run(
     if study_only and fixes:
         raise ValueError("Study only cannot be combined with a repair request")
     model_files = {k: studio_models.verified(models, k) for k in studio_models.MODELS}
+    eye_files = eye_locator.verified_files(models) if auto_eyes else {}
     studies = read_studies(references)
     src, alpha = load_source(source)
     size = src.shape[1::-1]
@@ -237,7 +240,8 @@ def run(
     light, certainty = light_direction(stack, geometry.gmap)
 
     labels, confidence = studio_models.parts(model_files["parts"], preview, visible)
-    reviewed = locked = np.zeros_like(visible)
+    reviewed = np.zeros_like(visible)
+    locked = np.zeros_like(visible)
     if part_guide is not None:
         _, auto_parts, auto_image = atlas(preview, labels, confidence, visible, depth, grid)
         auto_image.save(directory / "parts_auto.png")
@@ -267,13 +271,20 @@ def run(
         },
     )
 
-    eye_guard, studies_of_eyes = study_windows(src, grid, eye_boxes, parts, directory, padding, alpha)
+    detected = eye_locator.locate(preview, eye_files) if auto_eyes else []
+    eye_guard, studies_of_eyes = study_windows(
+        src, grid, eye_boxes, parts, directory, padding, alpha, detected
+    )
+    if auto_eyes:
+        eye_locator.draw_evidence(preview, studies_of_eyes).save(directory / "eye_locations.png")
     locked |= eye_guard
     protected, edge_protected = protection_masks(
         source, src, alpha, geometry, depth, labels, opaque, visible, explicit, locked
     )
 
-    jobs, detection = ([], None) if study_only else targets(src, alpha, grid, fixes, ids, depth)
+    jobs, detection = (
+        ([], None) if study_only else targets(src, alpha, grid, fixes, ids, depth, geometry.gmap, reviewed)
+    )
     original = np.uint8(np.rint(src * 255))
     result = original.copy()
     changed = np.zeros_like(opaque)
@@ -342,17 +353,19 @@ def run(
     Image.fromarray(protected).save(directory / "protected.png")
     Image.fromarray(changed).save(directory / "change_mask.png")
     report = {
-        "checkpoint": "studio-svg-1",
+        "checkpoint": "studio-svg-2",
         "size": size,
         "canvas": mode,
         "source_sha256": digest,
         "source_alpha": alpha is not None,
         "depth": "relative inverse depth; brighter is closer",
         "models": {
-            k: {"repo": v[0], "revision": v[1], "sha256": v[2]} for k, v in studio_models.MODELS.items()
+            k: {"repo": v[0], "revision": v[1], "sha256": v[2]}
+            for k, v in (studio_models.MODELS | (eye_locator.EYE_MODELS if auto_eyes else {})).items()
         },
         "params": {
             "study_only": study_only,
+            "auto_eyes": auto_eyes,
             "strength": strength,
             "padding_per_side": padding,
             "references": [s["source_sha256"] for s in studies],

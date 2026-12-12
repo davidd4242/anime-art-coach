@@ -223,27 +223,107 @@ ZONE_COLORS = np.uint8(
 )
 
 
-def study_windows(source, grid, manual, parts, directory, padding, alpha=None):
+def _overlap(a, b):
+    x0, y0, r0, b0 = a
+    x1, y1, r1, b1 = b
+    shared = max(0, min(r0, r1) - max(x0, x1)) * max(0, min(b0, b1) - max(y0, y1))
+    return shared / min((r0 - x0) * (b0 - y0), (r1 - x1) * (b1 - y1))
+
+
+def _visible_rgb(source, alpha, sl):
+    rgb = source[sl]
+    if alpha is not None:
+        coverage = alpha[sl].astype(np.float32)[..., None] / 255
+        rgb = rgb * coverage + (1 - coverage)
+    return rgb
+
+
+def stability(source, alpha, box, candidate):
+    """Jitter context only. Preserve the central window measurement and never invent a point."""
+    from studio_grid import slices
+
+    l, t, r, b = box
+    width, height = r - l, b - t
+    views = {tuple(box): candidate}
+    for fx, fy in ((0.05, 0.05), (-0.06, -0.06), (0.035, -0.04), (-0.04, 0.05), (0, 0.1), (0.08, 0)):
+        dx, dy = round(width * fx), round(height * fy)
+        view = (max(0, l - dx), max(0, t - dy), min(source.shape[1], r + dx), min(source.shape[0], b + dy))
+        if view in views:
+            continue
+        rec, _ = analyze_eye(_visible_rgb(source, alpha, slices(view)))
+        xy = rec.get("pupil")
+        views[view] = [xy[0] + view[0], xy[1] + view[1]] if xy is not None else None
+    points = np.array([v for v in views.values() if v is not None])
+    if len(points) == 0:
+        return {"state": "unresolved", "votes": 0, "views": len(views)}
+    median = np.median(points, axis=0)
+    radii = np.linalg.norm(points - median, axis=1)
+    spread = float(np.percentile(radii, 90))
+    tolerance = max(1.5, min(width, height) * 0.035)
+    stable = (
+        candidate is not None
+        and len(points) >= max(4, 0.70 * len(views))
+        and spread <= tolerance
+        and np.linalg.norm(np.array(candidate) - median) <= tolerance
+    )
+    return {
+        "state": "stable" if stable else "inspect",
+        "votes": len(points),
+        "views": len(views),
+        "spread_p90_px": round(spread, 3),
+        "tolerance_px": round(tolerance, 3),
+    }
+
+
+def study_windows(source, grid, manual, parts, directory, padding, alpha=None, detected=()):
     """Measure the eye itself; keep the padded surround only for visual review."""
     import json
 
     from PIL import Image
     from studio_grid import expand, slices
 
-    windows = {tuple(r["box"]): r["id"] for r in parts if r["part"] == "eye"}
-    for address in manual:
-        windows.setdefault(grid.box(address), None)
+    # A guide covers the whole painted feature, often including brows or
+    # hair. Use the lid box for measurement when available. Explicit eye
+    # measurements take precedence. All three selections remain protected.
+    windows = {grid.box(addr): {"origin": "manual", "part_id": None} for addr in manual}
     locked = np.zeros(source.shape[:2], bool)
+
+    def existing(region):
+        match = max(windows, key=lambda box: _overlap(box, region), default=None)
+        return match if match is not None and _overlap(match, region) > 0.5 else None
+
+    for part in parts:
+        if part["part"] != "eye":
+            continue
+        region = tuple(part["box"])
+        locked[slices(region)] = True
+        box = existing(region) or region
+        entry = windows.setdefault(box, {"origin": "guide"})
+        entry.update(guide_box=region, part_id=part["id"])
+    for detection in detected:
+        region = tuple(detection["box"])
+        locked[slices(region)] = True
+        match = existing(region)
+        if match is not None and windows[match]["origin"] == "manual":
+            windows[match]["locator"] = detection
+        elif match is not None and windows[match]["origin"] == "guide":
+            entry = windows.pop(match)
+            entry.update(origin="automatic", locator=detection)
+            windows[region] = entry
+        elif match is None:
+            windows[region] = {"origin": "automatic", "part_id": None, "locator": detection}
     records = []
-    for index, (box, identifier) in enumerate(windows.items(), 1):
+    for index, (box, metadata) in enumerate(windows.items(), 1):
         l, t, r, b = box
         sl = slices(box)
         locked[sl] = True
-        rgb = source[sl]
-        if alpha is not None:
-            coverage = alpha[sl].astype(np.float32)[..., None] / 255
-            rgb = rgb * coverage + (1 - coverage)
-        rec, mask = analyze_eye(rgb)
+        rgb = _visible_rgb(source, alpha, sl)
+        if metadata.get("locator", {}).get("closed_or_narrow"):
+            rec = {"status": "review", "reason": "closed or narrow lid aperture"}
+            mask = np.zeros(rgb.shape[:2], np.uint8)
+        else:
+            rec, mask = analyze_eye(rgb)
+        rec.update(metadata)
         folder = directory / "eyes" / f"{index:03d}"
         folder.mkdir(parents=True)
         crop = expand(box, (grid.width, grid.height), padding)
@@ -256,6 +336,10 @@ def study_windows(source, grid, manual, parts, directory, padding, alpha=None):
             x, y = rec["pupil"]
             rec["pupil_xy"] = [round(l + x, 2), round(t + y, 2)]
             rec["pupil_cell"] = grid.locate(int(x) + l, int(y) + t)
+        if metadata.get("locator", {}).get("closed_or_narrow"):
+            rec["stability"] = {"state": "unresolved", "reason": "closed_or_narrow", "views": 0, "votes": 0}
+        else:
+            rec["stability"] = stability(source, alpha, box, rec.get("pupil_xy"))
         support = mask > 0
         overlay[roi][support] = np.rint(0.54 * original[roi][support] + 0.46 * ZONE_COLORS[mask[support]])
         for filename, image in (("source", original), ("overlay", overlay)):
@@ -266,7 +350,6 @@ def study_windows(source, grid, manual, parts, directory, padding, alpha=None):
         rec.update(
             box=box,
             crop=crop,
-            part_id=identifier,
             grid=grid.locate((l + r) // 2, (t + b) // 2),
             folder=f"eyes/{index:03d}",
             pixels={name: int((mask == i).sum()) for i, name in enumerate(ZONE_NAMES)},

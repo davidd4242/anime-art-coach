@@ -91,53 +91,78 @@ def measure(stack, analysis, opaque, source_digest, labels, reviewed):
     }
 
 
+def _check_record(record, path):
+    def valid(n):
+        return type(n) in (float, int) and 0 <= n <= 255
+
+    if (
+        not isinstance(record, dict)
+        or record.get("schema") != "paint-study-1"
+        or not isinstance(record.get("source_sha256"), str)
+        or not record["source_sha256"]
+        or not isinstance(record.get("series", ""), str)
+        or not isinstance(record.get("original_sha256", ""), str)
+        or not isinstance(record.get("materials"), dict)
+        or not isinstance(record.get("ink_width_per_1000", {}), dict)
+        or not all(valid(v) for v in record.get("ink_width_per_1000", {}).values())
+        or not all(
+            isinstance(m, dict) and valid(m.get("glare_p90")) and valid(m.get("shade_p90"))
+            for m in record["materials"].values()
+        )
+    ):
+        raise ValueError(f"Expected a studio study.json: {path}")
+
+
 def read_studies(paths):
+    """Accept a single study or a collection of inline studies. Never follow paths from JSON."""
     studies = {}
     for path in paths:
-        record = json.loads(Path(path).read_text(encoding="utf-8"))
-
-        def valid(n):
-            return isinstance(n, (float, int)) and 0 <= n <= 255
-
-        if (
-            not isinstance(record, dict)
-            or record.get("schema") != "paint-study-1"
-            or not isinstance(record.get("source_sha256"), str)
-            or not isinstance(record.get("materials"), dict)
-            or not isinstance(record.get("ink_width_per_1000", {}), dict)
-            or not all(valid(v) for v in record.get("ink_width_per_1000", {}).values())
-            or not all(
-                isinstance(m, dict) and valid(m.get("glare_p90")) and valid(m.get("shade_p90"))
-                for m in record["materials"].values()
-            )
-        ):
-            raise ValueError(f"Expected a studio study.json: {path}")
-        studies[record["source_sha256"]] = record
+        packet = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(packet, dict) and packet.get("schema") == "paint-library-1":
+            records = packet.get("studies")
+            if not isinstance(records, list) or not records:
+                raise ValueError(f"No studies in {path}")
+        else:
+            records = [packet]
+        for record in records:
+            _check_record(record, path)
+            studies.setdefault(record["source_sha256"], record)
     return list(studies.values())
+
+
+def _votes(source, references, get):
+    """Each series gets one median vote. Leave out all siblings of the target."""
+
+    def family(record):
+        return record.get("series") or record.get("original_sha256") or record["source_sha256"]
+
+    target = source["source_sha256"]
+    excluded = {family(r) for r in references if target in (r["source_sha256"], r.get("original_sha256"))}
+    results = {}
+    for r in references:
+        key = family(r)
+        if key in excluded:
+            continue
+        value = get(r)
+        if value is not None:
+            results.setdefault(key, []).append(value)
+    return [float(np.median(values)) for values in results.values()]
 
 
 def outline_ratio(source, references):
     """Use the source as an anchor, even when references use dramatic line weights."""
     native = source["ink_width_per_1000"].get("outline")
-    widths = [
-        r["ink_width_per_1000"]["outline"]
-        for r in references
-        if r["source_sha256"] != source["source_sha256"] and "outline" in r.get("ink_width_per_1000", {})
-    ]
+    widths = _votes(source, references, lambda r: r.get("ink_width_per_1000", {}).get("outline"))
     if not native or not widths:
         return 1.0, 0
     return float(np.clip(0.5 + 0.5 * np.median(widths) / native, 0.8, 1.2)), len(widths)
 
 
 def detail_floor(source, references, material, action):
-    """Target residual from equal-weight works. Bound influence of unfamiliar styles."""
+    """Bound the influence of unfamiliar styles and ignore unrepresented materials."""
     feature = action + "_p90"
     local = source["materials"].get(material, {}).get(feature, 1.0)
-    samples = [
-        s["materials"][material][feature]
-        for s in references
-        if material in s["materials"] and s["source_sha256"] != source["source_sha256"]
-    ]
+    samples = _votes(source, references, lambda r: r["materials"].get(material, {}).get(feature))
     if not np.isfinite(samples).all():
         raise ValueError("Invalid reference measurement")
     target = 0.25 * local + 0.75 * float(np.median(samples)) if samples else local

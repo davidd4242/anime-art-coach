@@ -19,6 +19,8 @@ class Trace:
     width: float
     part_id: int
     noise: float
+    part_support: float = 1.0
+    support_group: int = 0
 
     def mask(self):
         l, t, r, b = self.box
@@ -31,7 +33,32 @@ def brightness(samples):
     return np.sum(samples * [0.30, 0.59, 0.11], axis=1)
 
 
-def traces(rgb, alpha, ids, depth):
+def continuation(start, end, trace, seed, brush, split, inside, depth, groups, reviewed):
+    """Borrow a label only from direct neighbours on continuous paint, never across explicit guides."""
+    a, b, other, strong = seed
+    if not strong or min(abs(end - a), abs(start - b)) > 6 * brush or trace.part_id != other.part_id:
+        return False
+    if trace.part_support >= 0.78:
+        return True
+    if groups is None or trace.part_support < 0.45:
+        return False
+    # Include the calm interval in the evidence, never in the paint mask. A
+    # small part of the seed is enough to check colour and depth continuity.
+    extent = round(3 * brush)
+    l, r = (start, min(b, a + extent)) if end <= a else (max(a, b - extent), end)
+    idx = (np.arange(l, r) + split) % len(inside[0])
+    sample = tuple(axis[idx] for axis in inside)
+    if reviewed is not None and reviewed[sample].any():
+        return False
+    fill = groups[sample]
+    z = depth[sample]
+    if not fill[0] or not np.all(fill == fill[0]) or np.ptp(z) > 0.10 or np.max(np.abs(np.diff(z))) > 0.035:
+        return False
+    trace.support_group = int(fill[0])
+    return True
+
+
+def traces(rgb, alpha, ids, depth, groups=None, reviewed=None):
     """Require oscillations over many scan lines, not a single contrast edge."""
     if alpha is None:
         return []
@@ -84,8 +111,11 @@ def traces(rgb, alpha, ids, depth):
             # A single brush must neither switch parts nor cross a depth step.
             sample = tuple(axis[idx] for axis in inside)
             labels = ids[sample]
-            dominant = int(np.bincount(labels).argmax())
-            if not dominant or np.mean(labels == dominant) < 0.78 or np.ptp(depth[sample]) > 0.10:
+            votes = np.bincount(labels)
+            votes[0] = 0
+            dominant = int(votes.argmax())
+            fraction = float(np.mean(labels == dominant))
+            if not dominant or (fraction < 0.78 and groups is None) or np.ptp(depth[sample]) > 0.10:
                 continue
             curve = smooth[idx]
             if np.linalg.norm(curve[-1] - curve[0]) < 0.90 * len(idx):
@@ -99,16 +129,23 @@ def traces(rgb, alpha, ids, depth):
                 min(height, t + h + margin),
             )
             trace = Trace(
-                box, curve, ink[idx], body[idx], brush, dominant, round(float(np.mean(noise[idx])), 2)
+                box,
+                curve,
+                ink[idx],
+                body[idx],
+                brush,
+                dominant,
+                round(float(np.mean(noise[idx])), 2),
+                fraction,
             )
-            strong = len(idx) >= max(56, 20 * brush) and trace.noise >= 19
+            strong = fraction >= 0.78 and len(idx) >= max(56, 20 * brush) and trace.noise >= 19
             candidates.append((start, end, trace, strong))
         # Continue a stroke on the same part across short calm intervals. Keep
         # the intervals themselves intact and require direct support from a seed.
         for start, end, trace, strong in candidates:
             if strong or any(
-                seed and other.part_id == trace.part_id and min(abs(end - a), abs(start - b)) <= 6 * brush
-                for a, b, other, seed in candidates
+                continuation(start, end, trace, seed, brush, split, inside, depth, groups, reviewed)
+                for seed in candidates
             ):
                 found.append(trace)
     return sorted(found, key=lambda item: item.box)
@@ -168,5 +205,11 @@ def stroke(trace, patch, origin, ratio=1.0):
         svg,
         paint[..., :3],
         np.float32(feather) * paint[..., 3],
-        {"part_id": trace.part_id, "brush": "contour", "edge_variation_codes": trace.noise},
+        {
+            "part_id": trace.part_id,
+            "brush": "contour",
+            "edge_variation_codes": trace.noise,
+            "part_support": round(trace.part_support, 3),
+            "continued_on_fill": trace.support_group or None,
+        },
     )

@@ -108,7 +108,8 @@ def gradient_svg(mask, sample, rgb):
 def tone(patch, action, materials, study, references, automatic, part_names=None):
     radius = patch.radius
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
-    value = cv2.GaussianBlur(gray(patch.rgb), (0, 0), 0.7)
+    raw_value = gray(patch.rgb)
+    value = cv2.GaussianBlur(raw_value, (0, 0), 0.7)
     glare = action == "glare"
     signal = cv2.morphologyEx(value, cv2.MORPH_TOPHAT if glare else cv2.MORPH_BLACKHAT, kernel)
     layer = patch.highlight if glare else patch.shadow
@@ -130,7 +131,7 @@ def tone(patch, action, materials, study, references, automatic, part_names=None
     surface = free & (patch.groups == group) & (patch.parts == part)
     centre_z = float(np.median(patch.depth[surface & initial]))
     surface &= abs(patch.depth - centre_z) <= 0.09
-    guard, evidence = structural_marks(value, surface, initial, radius, hair)
+    guard, evidence = structural_marks(raw_value, surface, initial, radius, hair)
     surface &= ~guard
     if (initial & surface).sum() < 4 and guard.any():
         raise Skip("intentional hair ribbon or cast-shadow boundary")

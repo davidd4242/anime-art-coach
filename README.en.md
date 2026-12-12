@@ -10,6 +10,8 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 The experimental `--studio` source option estimates four paint layers and relative depth, then maps parts onto a grid. Each crop gets 25% context on every side. Only masked SVG strokes reach the result. You can also study reference artwork and replay the exported corrections. See [setup and verification](docs/STUDIO.en.md). The v1.0.1 downloads below predate this option.
 
+Use `--studio --auto-eyes --ora` to locate the eyelids, review pupil candidates and export editable layers for Krita. [Optional eye weights and usage](docs/STUDIO.en.md).
+
 ## Download and run
 
 | Edition | Use it when |

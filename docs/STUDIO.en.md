@@ -21,6 +21,24 @@ On Windows create the environment with `py -3.11 -m venv .venv` and use `.venv\S
 
 The downloader checks pinned revisions and SHA-256 digests for approximately 209 MB of weights. To use a separate directory, pass it to `scripts/studio_models.py` and then to `--models`. Check the upstream terms for [Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf), its [ONNX conversion](https://huggingface.co/onnx-community/depth-anything-v2-small), the [SegFormer clothing model](https://huggingface.co/mattmdjaga/segformer_b2_clothes#license) and its [ONNX conversion](https://huggingface.co/Xenova/segformer_b2_clothes). [resvg-py](https://pypi.org/project/resvg-py/) rasterizes local vector corrections.
 
+## Optional eye localization and editable Krita layers
+
+```sh
+uv run --script tools/prepare_eye_models.py
+python adapters/codex/run.py examples/momo.png runs/eye --studio --auto-eyes --ora
+python tests/verify_studio.py --run examples/momo.png runs/eye/pass-1
+python tests/test_painter.py
+```
+
+The first command needs [uv](https://docs.astral.sh/uv/) and an isolated Python 3.12 build environment. Skip it if the verified face.onnx and eye_landmarks.onnx files are already in models/studio. Inference still uses the ordinary Python 3.11 environment. The optional models are the [deepghs face detector](https://huggingface.co/deepghs/anime_face_detection) and [HRNetV2 from hysts](https://huggingface.co/hysts/anime-face-detector-hrnetv2). Only the setup step downloads weights and export dependencies.
+
+- `--auto-eyes` measures lid opening relative to eye width and protects the detected regions. `--eye-box` accepts a cell or a pixel box for one eye, can be repeated, and works without extra weights. Explicit boxes take precedence over landmark windows and eye polygons. Protection covers their union.
+- `eyes.json` lists local measurements, source-space pupil_xy, a grid cell and the response to up to seven crop variations. A stable candidate requires at least four votes and 70% coverage. The 90th percentile of distances to the median and the original candidate's distance must both be within the larger of 1.5 px and 3.5% of the short side. Inspect or unresolved signals uncertainty. These reports never repaint the gaze. Narrow, occluded or stylized eyes may be missed. The zone labels in eyes/NNN/zones.png cover the unpadded eye box. The labeled preview includes the surround.
+- `--ora` creates result.ora. In [Krita](https://docs.krita.org/en/general_concepts/file_formats/file_ora.html) each rasterized SVG correction is independently switchable over the source. Hidden groups hold eye diagnostics, location maps and the estimated paint stack. Hide the composite group before viewing the stack. Use the PNG for invisible RGB. Original vectors remain in patches. To export an existing pass use `python tools/export_ora.py SOURCE PASS_DIRECTORY NEW_FILE.ora`.
+- `python tools/layer_index.py A.clip B.clip -o layers.json` reads first-canvas layer metadata with Python 3.11+ SQLite deserialize support. PSD/PSB indexing needs psd-tools==1.28.0 in a separate environment. Names may be private. The tool writes no source pixels.
+- A library reference accepts `{"schema":"paint-library-1","studies":[...]}` with complete studies and optional series and original_sha256 fields. Reference packets contain inline statistics. No paths in them are followed.
+- Spot corrections normalize local samples inside the eligible material and use edge and hair checks. A strong contour can support adjacent short strokes through uncertain labels only on a shared fill with continuous depth. Reviewed boundaries remain protected.
+
 ## Study reference work
 
 [isuZu’s lighting process](https://tips.clip-studio.com/en-us/articles/941) clips shadows to local base colors and checks the full composition. [Laovaan’s hair demonstration](https://www.clipstudio.net/how-to-draw/archives/171638) combines broad gradients with crisp directional shapes. These inform the separation of broad shading, narrow marks and stroke direction. Original layers and brush order can only be estimated from a composite.
@@ -31,7 +49,7 @@ python adapters/codex/run.py examples/starfish.png runs/target --studio \
   --reference runs/ref/pass-1/study.json --fix glare B4.d2
 ```
 
-Substitute reference art you have permission to use. The two example files demonstrate the mechanics. The study records material-specific shadow and highlight coverage, RGB shadow drop, small-scale contrast and line widths normalized to 1,000 pixels on the short side. Supply multiple `--reference` files to give each distinct source digest one vote. The target's own digest is excluded. Tone corrections retain 25% of the native contrast statistic and 75% of the median matching reference statistic, clipped to 0.4–4 display levels. Outline width can shift by at most 20%. Colors come from the original crop. No weights are trained.
+Substitute reference art you have permission to use. The two example files demonstrate the mechanics. The study records material-specific shadow and highlight coverage, RGB shadow drop, small-scale contrast and line widths normalized to 1,000 pixels on the short side. Repeat `--reference` to add studies. A series contributes one median vote, and a target match excludes its entire series. Tone corrections retain 25% of the native contrast statistic and 75% of the median matching reference statistic, clipped to 0.4–4 display levels. Outline width can shift by at most 20%. Colors come from the original crop. No weights are trained.
 
 ## Inspect pass-1
 
