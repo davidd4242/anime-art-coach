@@ -1,16 +1,25 @@
-"""Run the released kernel on a new output directory; retain pass provenance."""
-from pathlib import Path
+"""Run the released kernel or opt in to one local, layer-first SVG repair."""
+
 import sys
+from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import redraw
 
 
-def render(source, output, passes):
+def render(source, output, passes, *, studio_options=None):
     source = source.resolve(strict=True)
     if not source.is_file():
         raise ValueError("Input must be an image file.")
+    if studio_options is not None and passes != 1:
+        raise ValueError("Studio uses the original once. Remove --passes 2.")
+    if studio_options is not None:
+        import studio
+
+        if output.exists():
+            raise FileExistsError(f"Use a new output directory: {output}")
+        return studio.run(source, output / "pass-1", **studio_options)
     output.mkdir(parents=True, exist_ok=False)
     for number in range(1, passes + 1):
         folder = output / f"pass-{number}"
@@ -19,7 +28,42 @@ def render(source, output, passes):
     return source
 
 
+def run_args(args):
+    options = {
+        "padding": args.padding,
+        "fixes": args.fix,
+        "references": args.reference,
+        "protect": args.protect,
+        "study_only": args.study_only,
+        "strength": args.strength,
+        "models": args.models,
+        "part_guide": args.part_guide,
+    }
+    options = {k: v for k, v in options.items() if v is not None}
+    if options and not args.studio:
+        raise ValueError("Local repair arguments require --studio.")
+    return render(args.input, args.output, args.passes, studio_options=options if args.studio else None)
+
+
 def arguments(parser):
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path, help="new directory")
     parser.add_argument("--passes", type=int, choices=(1, 2), default=1)
+    group = parser.add_argument_group("Local SVG repair (optional)")
+    group.add_argument(
+        "--studio", action="store_true", help="extract five maps and repair only local targets"
+    )
+    group.add_argument("--study-only", action="store_true", default=None, help="analyse without painting")
+    group.add_argument(
+        "--fix",
+        nargs=2,
+        action="append",
+        metavar=("ACTION", "REGION"),
+        help="glare, shade or ink and B4.d2 or x0,y0,x1,y1. Replaces automatic selection.",
+    )
+    group.add_argument("--reference", type=Path, action="append", help="reference study.json (repeatable)")
+    group.add_argument("--models", type=Path, help="directory prepared by scripts/studio_models.py")
+    group.add_argument("--protect", type=Path, help="source-sized matte, nonblack is protected")
+    group.add_argument("--part-guide", type=Path, help="source-bound reviewed part polygons (JSON)")
+    group.add_argument("--strength", type=float, help="0..1 local opacity")
+    group.add_argument("--padding", type=float, help="margin per side, 0.20 < ratio <= 2 (default 0.25)")

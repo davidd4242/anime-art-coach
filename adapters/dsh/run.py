@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from run_daily import arguments, render
+from run_daily import arguments, run_args
 
 
 def preview(im):
@@ -22,7 +22,7 @@ def evidence(args):
     for l, t, r, b in args.crop:
         if not (0 <= l < r <= w and 0 <= t < b <= h):
             raise ValueError(f"Crop outside {w} x {h}: {(l,t,r,b)}")
-    render(args.input, args.output, args.passes)
+    run_args(args)
     images = [original]
     for n in range(1, args.passes + 1):
         with Image.open(args.output / f"pass-{n}" / "result.png") as im:
@@ -78,4 +78,9 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     arguments(parser)
     parser.add_argument("--crop", type=int, nargs=4, action="append", default=[],metavar=("LEFT","TOP","RIGHT","BOTTOM"))
-    evidence(parser.parse_args())
+    try:
+        evidence(parser.parse_args())
+    except ModuleNotFoundError as exc:
+        parser.exit(1, f"{exc}. Install requirements-studio.txt for --studio.\n")
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f"{exc}\n")

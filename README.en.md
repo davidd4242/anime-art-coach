@@ -6,6 +6,10 @@
 
 Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, inspect a region, and compare the results. The default renderer runs on your CPU and needs no API key. It neither trains a model nor generates new images from text.
 
+## Layer-first local repair
+
+The experimental `--studio` source option estimates four paint layers and relative depth, then maps parts onto a grid. Each crop gets 25% context on every side. Only masked SVG strokes reach the result. You can also study reference artwork and replay the exported corrections. See [setup and verification](docs/STUDIO.en.md). The v1.0.1 downloads below predate this option.
+
 ## Download and run
 
 | Edition | Use it when |

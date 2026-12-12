@@ -1,0 +1,252 @@
+"""Deterministic studio primitives and optional end-to-end SVG replay on a local run."""
+
+import argparse
+import hashlib
+import json
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import contour_repair
+from layers import Stack
+from paint_study import detail_floor, outline_ratio, read_studies, separate_reflections
+from studio import update_stack
+from studio_grid import Grid, apply_guide, expand, slices
+from studio_models import verified
+from svg_repair import Patch, Skip, ink_bridge, render, tone
+
+
+def png(path):
+    with Image.open(path) as im:
+        return np.array(im)
+
+
+def verify(source, folder):
+    """Use only the emitted vectors, masks and pristine source. No models required."""
+    report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+    assert report["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    with Image.open(source) as im:
+        original = np.array(im.convert("RGBA"))
+    with Image.open(folder / "result.png") as im:
+        result = np.array(im.convert("RGBA"))
+    height, width = original.shape[:2]
+    grid = Grid(width, height)
+    assert result.shape == original.shape and report["size"] == [width, height]
+    np.testing.assert_array_equal(original[..., 3], result[..., 3])
+    changed = np.any(original != result, axis=2)
+    assert not (changed & (original[..., 3] == 0)).any()
+    assert not (changed & png(folder / "protected.png")).any()
+    assert int(changed.sum()) == report["changed_pixels"]
+    np.testing.assert_array_equal(changed, png(folder / "change_mask.png"))
+    parts = json.loads((folder / "parts.json").read_text(encoding="utf-8"))
+    ids = png(folder / "parts_id.png")
+    for rec in parts["parts"]:
+        x, y = rec["anchor"]
+        assert ids[y, x] == rec["id"] and grid.locate(x, y) == rec["grid"]
+    depth = png(folder / "original_layers/layer_depth.png")
+    assert depth.dtype == np.uint16 and depth.shape == changed.shape
+    replay = original.copy()
+    for patch in report["patches"]:
+        path = folder / patch["folder"]
+        box, crop = patch["box"], patch["crop"]
+        assert tuple(crop) == expand(box, (width, height), report["params"]["padding_per_side"])
+        sl = slices(crop)
+        before = png(path / "before.png")
+        after = png(path / "after.png")
+        np.testing.assert_array_equal(original[sl][..., : before.shape[-1]], before)
+        np.testing.assert_array_equal(result[sl][..., : after.shape[-1]], after)
+        if patch["status"] == "review":
+            continue
+        mask = png(path / "opacity.png")
+        target = png(path / "target.png")
+        allowed = np.zeros_like(target)
+        allowed[slices(patch["local_box"])] = True
+        assert not (target & ~allowed).any() and not ((mask != 0) & ~target).any()
+        svg = (path / "repair.svg").read_text(encoding="utf-8")
+        assert "<path" in svg and "<image" not in svg
+        brush = render(svg)
+        weight = mask[..., None].astype(np.float32) / 255
+        base = before[..., :3].astype(np.float32) / 255
+        rgb = np.uint8(np.rint((base + weight * (brush[..., :3] - base)) * 255))
+        touched = np.any(rgb != before[..., :3], axis=2)
+        assert touched.sum() == patch["changed_pixels"]
+        np.testing.assert_array_equal(replay[sl][touched], original[sl][touched])
+        replay[sl][touched, :3] = rgb[touched]
+    np.testing.assert_array_equal(replay, result)
+    for sub, expected in [(folder / "original_layers", original), (folder, result)]:
+        arrays = [png(sub / f"layer_{name}.png") for name in ("flat", "shadow", "highlight", "lines")]
+        if arrays[0].shape[2] == 4:
+            np.testing.assert_array_equal(arrays[0][..., 3], expected[..., 3])
+        stack = Stack(*(arr[..., :n].astype(np.float32) / 255 for arr, n in zip(arrays, (3, 3, 3, 4))))
+        diff = abs(255 * stack.composite() - expected[..., :3])
+        # Independent 8-bit rounding of four layer exports is expected.
+        assert diff[expected[..., 3] != 0].max(initial=0) < 3
+        del arrays, stack, diff
+    print(
+        f"PASS {width}x{height}, {len(parts['parts'])} parts, {len(report['patches'])} crops, "
+        f"{int(changed.sum())} changed. Alpha, protection, masks, layers and SVG replay verified."
+    )
+
+
+class StudioTests(unittest.TestCase):
+    def test_grid_boundaries(self):
+        for size in ((997, 1578), (1024, 1536), (17, 25)):
+            grid = Grid(*size)
+            for name, (l, t, r, b) in grid.cells():
+                for i in "abcd":
+                    for j in "1234":
+                        key = f"{name}.{i}{j}"
+                        x, y, u, v = grid.box(key)
+                        self.assertTrue(l <= x < u <= r and t <= y < v <= b)
+                        self.assertEqual(grid.locate(x, y), key)
+                        self.assertEqual(grid.locate(u - 1, v - 1), key)
+            for invalid in ("A0", "Z1", "B1.z9", "-1,0,5,5", "5,4,2,1", "0,2,9999,99"):
+                self.assertRaises(ValueError, grid.box, invalid)
+        self.assertEqual(Grid(2160, 3840).locate(981, 3548), "B6.d3")
+
+    def test_padding(self):
+        self.assertEqual(expand((40, 50, 61, 81), (120, 120), 0.25), (34, 42, 67, 89))
+        self.assertEqual(expand((0, 0, 1, 1), (50, 50), 0.25), (0, 0, 2, 2))
+        self.assertEqual(expand((8, 8, 10, 10), (10, 10), 0.25), (7, 7, 10, 10))
+        for invalid in (0.2, 0, -1, float("nan"), float("inf")):
+            self.assertRaises(ValueError, expand, (1, 1, 3, 3), (5, 5), invalid)
+
+    def test_guide_binding(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "guide.json"
+            labels = np.zeros((34, 40), np.uint8)
+            visible = labels == 0
+            visible[3, 3] = False
+            polygon = {"part": "hair", "points": [[2, 2], [20, 2], [2, 20]], "protect": True}
+            record = {"source_sha256": "a", "polygons": [polygon]}
+            path.write_text(json.dumps(record))
+            self.assertRaises(ValueError, apply_guide, path, "b", labels, visible)
+            reviewed, locked = apply_guide(path, "a", labels, visible)
+            self.assertTrue(reviewed[4, 4] and locked[4, 4] and labels[4, 4] == 2)
+            self.assertFalse(reviewed[3, 3] or locked[3, 3] or labels[3, 3])
+            polygon["points"][0] = [-1, 0]
+            path.write_text(json.dumps(record))
+            self.assertRaises(ValueError, apply_guide, path, "a", labels, visible)
+
+    def test_model_integrity(self):
+        with TemporaryDirectory() as temp:
+            self.assertRaises(ValueError, verified, temp, "parts")
+            (Path(temp) / "depth.onnx").write_bytes(b"truncated")
+            self.assertRaises(ValueError, verified, temp, "depth")
+
+    def test_screen(self):
+        rng = np.random.default_rng(201)
+        stack = Stack(*(rng.random((36, 43, n), dtype=np.float32) for n in (3, 3, 3, 4)))
+        stack.flat[0] = 1
+        stack.flat[1] = 0
+        original = stack.composite()
+        separate_reflections(stack)
+        np.testing.assert_allclose(stack.composite(), original, atol=3e-7)
+        self.assertFalse(np.ptp(stack.highlight, axis=2).any())
+        self.assertTrue(stack.shadow.min() >= 0 and stack.shadow.max() <= 1)
+        self.assertEqual(
+            outline_ratio(
+                {"source_sha256": "a", "ink_width_per_1000": {"outline": 1}},
+                [{"source_sha256": "b", "ink_width_per_1000": {"outline": 6}}],
+            ),
+            (1.2, 1),
+        )
+
+    def test_study(self):
+        base = {"source_sha256": "a", "materials": {"skin": {"glare_p90": 1.0}}}
+        ref = {
+            "schema": "paint-study-1",
+            "source_sha256": "b",
+            "materials": {"skin": {"glare_p90": 3.0, "shade_p90": 2.0}},
+        }
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "study.json"
+            path.write_text(json.dumps(ref))
+            refs = read_studies([path, path])
+            self.assertEqual(detail_floor(base, [base] + refs, "skin", "glare"), (2.5, 1))
+            self.assertEqual(detail_floor(base, refs, "metal", "glare"), (1.0, 0))
+
+    @staticmethod
+    def patch():
+        zero = np.zeros((60, 84), np.float32)
+        ids = np.ones_like(zero, np.int32)
+        target = np.zeros_like(zero, bool)
+        target[18:41, 27:58] = True
+        rgb = np.full((60, 84, 3), 0.71, np.float32)
+        return Patch(rgb, target, zero == 0, ids, ids, zero.copy(), zero.copy(), zero.copy(), zero, 5)
+
+    def test_tone_and_guards(self):
+        study = {"source_sha256": "a", "materials": {}}
+        for action, direction in [("glare", 1), ("shade", -1)]:
+            patch = self.patch()
+            strip = np.s_[20:38, 39:44]
+            patch.rgb[strip] += direction * 0.05
+            layer = patch.highlight if direction == 1 else patch.shadow
+            layer[strip] = 0.05
+            patch.allowed[27:31] = False
+            args = (patch, action, {1: "skin"}, study, [], True)
+            svg, brush, weight, _ = tone(*args)
+            self.assertIn("linearGradient", svg)
+            self.assertGreater(weight.max(), 0.5)
+            self.assertFalse(weight[27:31].any() or weight[~patch.target].any())
+            self.assertTrue((direction * (patch.rgb - brush)[weight > 0.5] > 0).all())
+            patch.allowed[:] = False
+            self.assertRaises(Skip, tone, *args)
+
+    def test_bridge_is_unique(self):
+        patch = self.patch()
+        patch.ink[29:32, 7:36] = 1
+        patch.ink[29:32, 46:74] = 1
+        patch.rgb[patch.ink > 0] = 0.18
+        svg, paint, weight, _ = ink_bridge(patch)
+        self.assertIn(" C", svg)
+        self.assertTrue(weight[30, 40] > 0.95 and paint[30, 40, 0] < 0.2)
+        self.assertFalse(weight[~patch.target].any())
+        stack = Stack(
+            patch.rgb.copy(),
+            np.ones_like(patch.rgb),
+            np.zeros_like(patch.rgb),
+            np.zeros((*weight.shape, 4), np.float32),
+        )
+        update_stack(stack, np.s_[:, :], weight > 0, None, "ink", paint, weight)
+        np.testing.assert_allclose(
+            stack.composite(), patch.rgb + (paint - patch.rgb) * weight[..., None], atol=1e-6
+        )
+        patch.depth[:, 39:] = 0.5
+        self.assertRaises(Skip, ink_bridge, patch)
+        patch.depth[:] = 0
+        patch.allowed[30, 40] = False
+        self.assertRaises(Skip, ink_bridge, patch)
+
+    def test_contour_vetoes(self):
+        h, w = 240, 180
+        alpha = np.zeros((h, w), np.uint8)
+        alpha[12:-12, 28:-28] = 255
+        ids = np.int32(alpha != 0)
+        rgb = np.full((h, w, 3), 0.9, np.float32)
+        depth = np.zeros_like(alpha, np.float32)
+        self.assertFalse(contour_repair.traces(rgb, alpha, ids, depth))
+        rgb[12:-12, 28:30] = np.random.default_rng(4).uniform(0.03, 0.63, (h - 24, 1, 1))
+        found = contour_repair.traces(rgb, alpha, ids, depth)
+        self.assertEqual(len(found), 1)
+        self.assertFalse(contour_repair.traces(rgb, alpha, ids * 0, depth))
+        depth[h // 2 :] = 0.35
+        self.assertFalse(contour_repair.traces(rgb, alpha, ids, depth))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--run", nargs=2, type=Path, action="append", default=[], metavar=("SOURCE", "PASS_DIR")
+    )
+    args = parser.parse_args()
+    tests = unittest.main(argv=[sys.argv[0]], exit=False)
+    if not tests.result.wasSuccessful():
+        sys.exit(1)
+    for source, folder in args.run:
+        verify(source, folder)
