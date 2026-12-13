@@ -7,7 +7,7 @@ from dataclasses import replace
 import cv2
 import hair_material
 import numpy as np
-from colour_field import ease, patches
+from colour_field import Field, ease, patches
 from PIL import Image
 from scipy.spatial import cKDTree
 from studio_grid import slices
@@ -41,7 +41,7 @@ def backdrop(z, ring, xy):
     return np.float32(xy @ coeff), round(float(np.percentile(residual, 91)), 3)
 
 
-def evidence(rgb, lab, ink, depth, opaque, grid):
+def evidence(rgb, lab, ink, depth, opaque, grid) -> list[Field]:
     """An auxiliary segmentation input, never the source of measured colours."""
     fields = []
     scale = min(opaque.shape)
@@ -59,7 +59,7 @@ def evidence(rgb, lab, ink, depth, opaque, grid):
         j for j in range(1, count) if 6 <= stats[j, 4] <= 2.1 * width**2 and max(stats[j, 2:4]) <= width * 2
     ]
     if not cluster:
-        return
+        return fields
     centers = np.float32([stats[j, :2] + stats[j, 2:4] * 0.5 for j in cluster])
     tree = cKDTree(centers)
     for index, i in enumerate(cluster):

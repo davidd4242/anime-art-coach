@@ -133,6 +133,21 @@ class DefectTests(unittest.TestCase):
         rgb = self.image.astype(np.float32) / 255.0
         return foreign_pigment.evidence(rgb, to_lab(rgb), self.ink, self.depth, self.ok, self.grid)
 
+    def test_flat_and_grayscale_preflight_are_empty_lists(self):
+        # A flat stage or a grayscale underpainting may have no chromatic
+        # components at all. Studio still counts and iterates the proposal list.
+        self.image[:] = self.source
+        self.assertEqual(self.detect(), [])
+        self.image[:] = 217
+        self.image[:, 156:163] = 17
+        fields = self.detect()
+        self.assertEqual(fields, [])
+        plate = Image.fromarray(self.image)
+        self.assertIs(foreign_pigment.for_parsing(plate, fields), plate)
+        self.assertEqual(foreign_pigment.assign(fields, self.ids, {}, self.ok, self.roles), [])
+        self.ok[:] = False
+        self.assertEqual(self.detect(), [])
+
     def test_stationary_wash_provenance_and_recovery(self):
         stains = self.detect()
         self.assertEqual(len(stains), 1)
