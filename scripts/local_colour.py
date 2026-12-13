@@ -8,13 +8,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import colour_field
 import cv2
 import hair_gradient
+import hair_islands
+import hair_material
 import numpy as np
+import skin_pigment
 from colorfix import from_lab, to_lab
 from svg_repair import Skip, color, document, render
 
-ACTIONS = ("spill", "spot", "skin", "transition", "gradient")
+BASIC = ("spill", "spot", "skin", "transition", "gradient")
+ACTIONS = BASIC + colour_field.ACTIONS
 SKIN = ("leg", "arm", "face", "neck")
 PALE = ("hair", "ribbon", "frill")
 
@@ -836,6 +841,13 @@ def plan(
     fringe,
     surface,
     hair_override,
+    *,
+    receivers,
+    pose,
+    safe,
+    alpha,
+    roles,
+    colour_only,
 ):
     """Separate permission to retouch pigment from permission to paint a new shadow."""
     lab = to_lab(rgb)
@@ -862,22 +874,60 @@ def plan(
         ink,
         depth,
         opaque,
-        ((~hard) | hair_override) & confident & ~interlaced & ~dividers,
+        ((~hard) | hair_override) & confident & ~interlaced & ~dividers & (roles != hair_material.GROUP),
         grid,
     )
+    fields = []
+    safe = safe & (roles != hair_material.GROUP)
+    hair_islands.apply_receivers(fields, receivers, ids, names, rgb, grid, safe & opaque)
+    hair_islands.forks(fields, rgb, lab, ids, names, alpha, safe & (alpha >= 150), grid)
+    hair_islands.red_lines(fields, rgb, ids, names, alpha, safe & opaque, grid, roles)
+    hair_islands.tips(fields, rgb, lab, ids, names, locks, tracks, dividers, opaque, safe, grid, roles)
+    unused = safe & opaque
+    hair_islands.fork_colour(
+        fields, rgb, lab, ids, names, locks, tracks, relations, dividers, ink, opaque, unused, roles, grid
+    )
+    for r in ramps + fields:
+        x, y, end, b = r.box
+        unused[y:b, x:end] &= ~r.mask()
+    hair_islands.pale(
+        fields,
+        rgb,
+        lab,
+        ids,
+        parts,
+        names,
+        locks,
+        tracks,
+        relations,
+        dividers,
+        ink,
+        opaque,
+        unused,
+        pose,
+        grid,
+    )
+    skin_pigment.detect(fields, rgb, lab, ids, parts, ink, ~blocked & opaque, pose, grid)
     reserved = np.zeros_like(allowed)
-    for ramp in ramps:
+    for ramp in ramps + fields:
         x, y, r, b = ramp.box
         reserved[y:b, x:r] |= ramp.mask()
     jobs = []
     stats = measure(lab, ids, parts, ink, confident)
-    skin = complexion(jobs, rgb, lab, ids, parts, ink, skin_solid, confident, grid, stats)
+    if not colour_only:
+        skin = complexion(jobs, rgb, lab, ids, parts, ink, skin_solid, confident, grid, stats)
+    else:
+        skin = {"status": "measured", "tint": False, "scope": "local contaminants only"}
+    allowed &= ~reserved & (roles != hair_material.GROUP)
     edge_colour(jobs, ids, allowed, grid, locks, fringe)
     pale_breaks(jobs, lab, ids, parts, ink, allowed, grid)
     contact_marks(jobs, lab, ids, parts, ink, allowed, grid, locks, tracks)
     spill(jobs, lab, ids, parts, ink, allowed, grid, locks)
-    transitions(jobs, lab, ids, ink, depth, allowed, grid, locks, tracks)
-    spots(jobs, lab, ids, parts, ink, depth, ~blocked, grid, locks)
+    if not colour_only:
+        transitions(jobs, lab, ids, ink, depth, allowed, grid, locks, tracks)
+    spots(
+        jobs, lab, ids, parts, ink, depth, ~blocked & ~reserved & (roles != hair_material.GROUP), grid, locks
+    )
     selected, deferred = restrict_hair(jobs, locks, tracks, lab, ids, depth, allowed, ink, grid)
     data = {
         "gradients": [{"part_id": r.part_id, "box": r.box, "grid": r.address, **r.data} for r in ramps],
@@ -896,7 +946,10 @@ def plan(
             for g in selected
         ],
     }
-    return [g.job() for g in ramps + selected], allowed | reserved, data
+    data["targeted"] = [
+        {"action": g.action, "part_id": g.part_id, "box": g.box, "grid": g.address, **g.info} for g in fields
+    ]
+    return [g.job() for g in ramps + fields + selected], allowed | reserved, data
 
 
 def finish(directory, report, ids, parts, src, result, ink, confident, records):

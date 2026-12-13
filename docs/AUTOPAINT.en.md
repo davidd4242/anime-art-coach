@@ -2,6 +2,8 @@
 
 [简体中文](AUTOPAINT.md) · English
 
+For [local pigment repair](COLOUR.en.md) without extra lighting, use `--studio --colour-only`. Both automatic modes share the new pigment checks. The guide explains colour IDs 6 through 11 and measured reflection paths.
+
 Use one original PNG or JPEG of a mostly upright character. Follow the Python 3.11 setup in [Studio](STUDIO.en.md). Eye weights can be prepared separately if they are already available. The illustration installer downloads about 666 MB and verifies both SHA-256 digests. Inference runs locally on CPU.
 
 ```sh

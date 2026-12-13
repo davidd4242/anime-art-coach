@@ -112,6 +112,17 @@ def verify_automatic(folder, report, ids, changed, parts):
         assert not changed.any() and not report["patches"]
     names = {p["id"]: p["part"] for p in parts["parts"]}
     kinds = ("spill", "spot", "skin", "transition", "gradient")
+    isolated = params.get("colour_only", False)
+    targeted = report["checkpoint"] == "studio-svg-5"
+    if targeted:
+        from colour_field import ACTIONS
+
+        kinds += ACTIONS
+    if isolated:
+        assert report["detection"] is None and not any(report["form"]["paint_pixels"].values())
+        assert not any(
+            p["action"] not in kinds or p["action"] in ("transition", "skin") for p in report["patches"]
+        )
     codes = png(folder / "colour_id.png")
     lights = png(folder / "form/wash_id.png")
     locked = png(folder / "colour_protected.png")
@@ -121,7 +132,43 @@ def verify_automatic(folder, report, ids, changed, parts):
     blocked = png(folder / "form/dividers.png") | png(folder / "form/crossings.png")
     assert locked.shape == changed.shape == codes.shape and not np.any((codes > 0) & locked)
     assert not np.any((lights > 0) & png(folder / "form/light_protected.png"))
-    assert not np.any(((lights > 0) | (codes > 0)) & blocked)
+    # Stains on a fork tip or underneath a hem can be *on* the painted edge.
+    # Ordinary washes and glazes still cannot approach those boundaries.
+    on_edge = (
+        np.isin(codes, [kinds.index(k) + 1 for k in ("hair_split", "hair_underlay", "hair_line")])
+        if targeted
+        else np.zeros_like(changed)
+    )
+    if targeted:
+        for rec in report["patches"]:
+            if rec["status"] == "applied" and rec["action"] == "hair_patch" and rec.get("bilateral"):
+                sl = slices(rec["crop"])
+                use = png(folder / rec["folder"] / "opacity.png") > 0
+                assert links[tuple(rec["support_tracks"])] == "divider"
+                assert np.isin(locks[sl][use], rec["support_tracks"]).all()
+                assert not (png(folder / "form/crossings.png")[sl] & use).any()
+                on_edge[sl] |= use
+    assert not np.any(((lights > 0) | ((codes > 0) & ~on_edge)) & blocked)
+    role_file = folder / "form/hair_material_id.png"
+    if isolated or role_file.is_file():
+        roles = png(role_file)
+        if "observed_glints" in report["form"]:
+            vectors = (folder / "form/observed_glints.svg").read_text(encoding="utf-8")
+            assert "<image" not in vectors
+            assert vectors.count("<path ") == report["form"]["observed_glints"]
+            assert not ((roles == 1) & (png(folder / "layer_highlight.png").max(2) > 0)).any()
+            np.testing.assert_array_equal(render(vectors)[..., 3] > 0, roles == 2)
+            assert int((roles == 2).sum()) == report["parsing"]["grouped_reflection_pixels"]
+            assert int((roles == 4).sum()) == report["parsing"]["line_candidate_pixels"]
+
+        assert not ((roles == 1) & (png(folder / "original_layers/layer_highlight.png").max(2) > 0)).any()
+        assert not ((roles == 1) & (lights == 4)).any()
+        assert not ((roles == 2) & changed).any()
+        if isolated:
+            assert not (changed & (codes == 0)).any()
+            assert not (
+                changed & np.isin(ids, [k for k, v in names.items() if v in ("eye", "face", "ornament")])
+            ).any()
     assert not np.any((lights > 0) & (codes > 0))
     colour = json.loads((folder / "colours.json").read_text(encoding="utf-8"))
 
@@ -154,6 +201,20 @@ def verify_automatic(folder, report, ids, changed, parts):
             assert walk[mask].all()
             assert all(links[tuple(pair)] == "continuous" for pair in rec["flow_links"])
             assert set(rec["surface_tracks"]) == {k for pair in rec["flow_links"] for k in pair}
+        elif rec["action"] in ("shadow_gap", "shadow_tint"):
+            assert names[part] == "leg" and rec["zone"] in ("knee", "thigh")
+        elif rec["action"] == "hair_line":
+            assert names[part] == "hair" and np.all(roles[sl][mask] == 4)
+            assert rec["red_support"] >= 0.54 and rec["carrier_rgb"][0] > rec["carrier_rgb"][1]
+        elif rec["action"] in ("hair_split", "hair_underlay"):
+            assert names[part] == "hair"
+            if rec["action"] == "hair_split" and "median_ab_gap" in rec:
+                assert rec["median_ab_gap"] >= 7.0
+        elif rec["action"] == "hair_patch":
+            assert names[part] == "hair" and rec["lock"] in rec["support_tracks"]
+            assert np.isin(locks[sl][mask], [0, *rec["support_tracks"]]).all()
+            if rec.get("bilateral"):
+                assert (roles[sl][mask] == 1).all()
         elif names[part] == "hair":
             assert rec["donors"]
             assert np.all(locks[sl][mask] == rec["lock"])

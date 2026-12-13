@@ -44,6 +44,7 @@ def run_args(args):
         "form_guide": args.form_guide,
         "auto_form": args.auto_form,
         "auto_paint": args.auto_paint,
+        "colour_only": args.colour_only,
         "shadow_style": args.shadow_style,
     }
     options = {k: v for k, v in options.items() if v is not None}
@@ -77,6 +78,12 @@ def arguments(parser):
     )
     plan.add_argument(
         "--auto-form", action="store_true", default=None, help="try conservative automatic form strokes"
+    )
+    plan.add_argument(
+        "--colour-only",
+        action="store_true",
+        default=None,
+        help="analyse the original and repair foreign pigments only, without new lighting or global tint",
     )
     plan.add_argument(
         "--auto-paint",

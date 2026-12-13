@@ -135,6 +135,7 @@ def study(
     illustration_pose=None,
     fringe=None,
     illumination=(0, -1),
+    material=None,
 ):
     folder = directory / "form"
     folder.mkdir()
@@ -193,6 +194,7 @@ def study(
             blocked,
             pose,
             illumination,
+            material=material,
         )
     save(folder / "pose.json", pose)
     save(folder / "folds.json", {"anchors": pins, "edges": folds})

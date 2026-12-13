@@ -1,0 +1,24 @@
+# Local pigment repair
+
+[简体中文](COLOUR.md) · English
+
+Use `--studio --colour-only` on a single, unedited illustration. This mode studies the figure, folds and hair, then applies local pigment repairs. It leaves global complexion changes, extra lights, contour redrawing and ordinary glare brushes off. Both sharp and soft edges are valid.
+
+Prepare the five models as described in [automatic painting](AUTOPAINT.en.md). Each command needs a new destination. A run with no supported defects can return an identical image.
+
+```sh
+python adapters/codex/run.py examples/momo.png runs/inspect-colour --studio --colour-only --study-only
+python adapters/codex/run.py examples/momo.png runs/clean --studio --colour-only --ora
+python tests/verify_studio.py --run examples/momo.png runs/clean/pass-1
+```
+
+Automatic eye protection is enabled. Manual guides, boxes, references, explicit masks, forced repairs and lighting options are excluded. `--strength` scales the output opacity. The default `--padding 0.25` adds 25% of the box width on each horizontal side and 25% of its height above and below. Padding rounds up and stops at the canvas.
+
+## Review
+
+* `hair_continuation.png` identifies forelocks rejoined after a headpiece prediction cut through two continuous colours. The raw class and vote maps remain available. The part map uses the refined labels.
+* `form/hair_material.png` overlays blue for pale hair pigment, gold for grouped glints and green for isolated line candidates. The ID map uses 1 for pale pigment, 2 for grouped glints, 3 for red pigment, 4 for streak candidates and 0 elsewhere. The complete pale component and persistent paired contours are examined before narrowing to red fields. Diffuse colour misclassified as reflection is returned to the base and multiply layers without changing the composite.
+* `form/observed_glints.svg` traces grouped short reflections already present in dyed hair. Each path uses the median source colour and its footprint follows the measured support. These paths are diagnostic. A line on a dyed tip needs a supporting lock and matching tangent. Colour propagates only through connected regions. At a pale fork, each side supplies its own reference. True overlap edges are retained.
+* Skin uses observed Lab colours of lit and shadowed areas on the same limb. A pale gap in a knee shadow needs darker samples on both sides. Poses with crossed limbs, unusual dyes and deliberately linear highlights can remain ambiguous.
+* Read `change_mask.png` for actual edits. `colour_id.png` uses 1 for spill, 2 for spots, 3 and 4 for full-paint complexion and small transitions, 5 for continuous dye gradients, 6 and 7 for shadow fringes and gaps, 8 and 9 for pale hair and split tips, 10 for residual pigment under a hem and 11 for isolated lines on red hair. Colour-only runs have zero new lighting pixels. Check `colours.json` and `report.json` for per-area evidence.
+* Replay each `patches/` entry using its source crop, `repair.svg` and `opacity.png`. Precise colour fields use same-colour pixel spans. Gradients follow curved hair surfaces. Krita can toggle groups in `result.ora`. Prefer the direct PNG when preserving invisible RGB at zero alpha.

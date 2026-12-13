@@ -85,6 +85,7 @@ def export(source, folder, destination):
         ("form/pose", "关节投影与不确定点"),
         ("form/folds", "衣褶方向与固定点"),
         ("form/locks", "发束可见段"),
+        ("form/hair_material", "白发底色与成组反光"),
         ("form/order", "发束前后与相接关系"),
         ("form/brushes", "取样后的笔触路径"),
         ("form/crossings", "交错发束保护"),
@@ -139,6 +140,12 @@ def export(source, folder, destination):
         "transition": "顺束色阶",
         "skin": "肤色协调",
         "gradient": "发色过渡",
+        "shadow_gap": "阴影内亮色条",
+        "shadow_tint": "阴影边缘异色",
+        "hair_patch": "白发串色",
+        "hair_split": "分叉处亮点",
+        "hair_underlay": "遮挡下的残色",
+        "hair_line": "红发孤立白线",
     }
     stages = {}
     automated = report["params"].get("auto_paint")
@@ -167,6 +174,12 @@ def export(source, folder, destination):
                 "spot": "局部修色",
                 "skin": "肤色协调",
                 "gradient": "同束渐变与内线修复",
+                "shadow_tint": "腿部阴影异色",
+                "shadow_gap": "腿部阴影异色",
+                "hair_patch": "白发串色",
+                "hair_split": "发束分叉",
+                "hair_underlay": "遮挡残片",
+                "hair_line": "红发孤立白线",
                 "highlight": "发束高光",
                 "bounce": "反光",
                 "turn": "发束阴影" if record.get("material") == "hair" else "衣褶转面",

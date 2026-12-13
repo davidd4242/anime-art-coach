@@ -326,7 +326,21 @@ def ribbon_profile(row, points, light):
 
 
 def suggest(
-    proposal, folds, records, pins, grid, rgb, ids, names, locks, depth, ink, blocked, pose, light=(0, -1)
+    proposal,
+    folds,
+    records,
+    pins,
+    grid,
+    rgb,
+    ids,
+    names,
+    locks,
+    depth,
+    ink,
+    blocked,
+    pose,
+    light=(0, -1),
+    material=None,
 ):
     """The proposal uses exactly the editable schema used by the guided painter."""
     out = {
@@ -372,6 +386,11 @@ def suggest(
                 or np.any(np.all(np.diff(points, axis=0) == 0, axis=1))
             ):
                 continue
+            if mode == "highlight" and material is not None:
+                from hair_material import PALE
+
+                if np.any(_sample(material, points) == PALE):
+                    continue
             width_ratio, facing = ribbon_profile(row, points, light)
             on_lit_bank = side * facing
             base = 0.70 if mode == "highlight" else 0.61

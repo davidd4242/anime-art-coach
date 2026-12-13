@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import auto_ridges
+import colour_field
 import contour_repair
 import cv2
 import detail_protection
@@ -16,12 +17,14 @@ import form_color
 import form_pose
 import form_study
 import hair_gradient
+import hair_islands
+import hair_material
 import illustration_models
 import local_colour
 import numpy as np
 import pigment_edge
 import studio_models
-from colorfix import load_source
+from colorfix import load_source, to_lab
 from eye_study import study_windows
 from layers import light_direction
 from paint_study import gray, measure, outline_ratio, read_studies, separate_reflections
@@ -92,7 +95,14 @@ def update_stack(stack, sl, hit, edited, action, brush, opacity):
         lines[hit] = np.column_stack((pigment, alpha))
         return
     a = lines[hit, 3:]
-    paint = np.clip((edited[hit] - lines[hit, :3] * a) / (1 - a), 0, 1)
+    value = edited[hit]
+    if action in colour_field.ACTIONS:
+        # A fine isolated streak can be in the estimated ink itself. Only
+        # solve the part of its pigment that cannot be represented below it.
+        lines[hit, :3] = np.clip(
+            lines[hit, :3], (value - 1.0 + a) / np.maximum(a, 1e-7), value / np.maximum(a, 1e-7)
+        )
+    paint = np.clip(np.divide(value - lines[hit, :3] * a, 1.0 - a, out=value.copy(), where=a < 1.0), 0, 1)
     base = stack.flat[sl][hit]
     diffuse = np.minimum(paint, base)
     stack.shadow[sl][hit] = np.divide(diffuse, base, out=np.ones_like(base), where=base > 0)
@@ -211,6 +221,7 @@ def run(
     form_guide=None,
     auto_form=False,
     auto_paint=False,
+    colour_only=False,
     shadow_style=None,
 ):
     start = time.perf_counter()
@@ -219,10 +230,14 @@ def run(
         raise ValueError("Use padding in (0.20, 2] and strength in [0, 1]")
     if study_only and fixes:
         raise ValueError("Study only cannot be combined with a repair request")
+    if colour_only:
+        if auto_paint or shadow_style is not None:
+            raise ValueError("--colour-only excludes automatic lighting and --shadow-style")
+        auto_paint = True
     if auto_paint:
         if part_guide or form_guide or auto_form or eye_boxes or protect or references or fixes:
             raise ValueError(
-                "--auto-paint takes the untouched source alone. Remove guides, references and boxes."
+                "--auto-paint and --colour-only take the untouched source alone. Remove guides, references and boxes."
             )
         auto_form = auto_eyes = True
     form_analysis = form_analysis or form_guide is not None or auto_form
@@ -276,14 +291,14 @@ def run(
     stack = geometry.decompose(plate)
     separate_reflections(stack)
     layers = directory / "original_layers"
-    stack.write(layers, alpha, src)
+    layers.mkdir()
     if geometry.gmap.max() > 65535:
         raise ValueError("Too many fill groups for a 16-bit index map")
     Image.fromarray(np.uint16(geometry.gmap)).save(layers / "fill_id.png")
     write_json(layers / "fills.json", {int(g): m for g, m in geometry.materials.items()})
     depth = studio_models.depth(model_files["depth"], preview, visible)
     Image.fromarray(np.uint16(np.rint(depth * 65535))).save(layers / "layer_depth.png")
-    light, certainty = light_direction(stack, geometry.gmap)
+    roles = None
 
     pose = None
     fringe = None
@@ -291,14 +306,26 @@ def run(
         labels, confidence, semantic, votes, pose, parsing = figure_parts.parse(
             preview, visible, stack.lines[..., 3], depth, model_files, grid
         )
+        lab = to_lab(src)
+        joined = hair_material.bridge(labels, stack.lines[..., 3], lab, depth)
+        labels[joined] = PART_NAMES.index("hair")
+        confidence[joined] = 0.76
+        parsing["hair_continuation_pixels"] = int(joined.sum())
+        Image.fromarray(joined).save(directory / "hair_continuation.png")
         fringe = pigment_edge.find(src, labels, stack.lines[..., 3], opaque)
+        repairs = hair_islands.reassign(lab, labels, confidence, opaque, stack.lines[..., 3])
+        roles = hair_material.analyse(src, lab, (labels == PART_NAMES.index("hair")) & opaque)
+        parsing["white_pigment_pixels"] = int((roles == hair_material.PALE).sum())
+        parsing["grouped_reflection_pixels"] = int((roles == hair_material.GROUP).sum())
+        parsing["diffuse_reassigned_pixels"] = hair_material.regroup(stack, roles)
+        del lab
         parsing["edge_refinement_pixels"] = int(fringe.sum())
         Image.fromarray(fringe).save(directory / "edge_fringe.png")
         Image.fromarray(semantic).save(directory / "semantic.png")
         Image.fromarray(votes).save(directory / "votes.png")
-        write_json(directory / "surfaces.json", parsing)
     else:
         labels, confidence = studio_models.parts(model_files["parts"], preview, visible)
+    light, certainty = light_direction(stack, geometry.gmap)
     reviewed = np.zeros_like(visible)
     locked = np.zeros_like(visible)
     if part_guide is not None:
@@ -341,8 +368,15 @@ def run(
         source, src, alpha, geometry, depth, labels, opaque, visible, explicit, locked, automatic=auto_paint
     )
 
+    if auto_paint:
+        # Measured short reflections are part of the source. A generic glare
+        # brush must not undo their classification in the lighting mode.
+        protected |= roles == hair_material.GROUP
+        edge_protected |= roles == hair_material.GROUP
     jobs, detection = (
-        ([], None) if study_only else targets(src, alpha, grid, fixes, ids, depth, geometry.gmap, reviewed)
+        ([], None)
+        if study_only or colour_only
+        else targets(src, alpha, grid, fixes, ids, depth, geometry.gmap, reviewed)
     )
     form_info = None
     if form_analysis:
@@ -366,12 +400,13 @@ def run(
             illustration_pose=pose,
             fringe=fringe,
             illumination=light if certainty >= 0.20 else (0, -1),
+            material=roles,
         )
         if auto_paint:
             original_ink = stack.lines[..., 3].copy()
             # A pastel-to-red sliver can fool the generic gem classifier.
-            # Only the geometric ramp test may redeem a gem-labelled pixel,
-            # and never inside a face, eye, external guard or opaque ink.
+            # For gradients this exception still requires native hair votes.
+            # Small colour fields have independent, support-limited guards.
             gem = np.isin(geometry.gmap, [i for i, kind in geometry.materials.items() if kind == "gem"])
             eligible = (
                 gem
@@ -397,16 +432,32 @@ def run(
                 fringe,
                 surface,
                 eligible,
+                receivers=repairs,
+                pose=pose,
+                safe=~locked & ~geometry.eyes & visible,
+                alpha=alpha if alpha is not None else np.full(ids.shape, 255, np.uint8),
+                roles=roles,
+                colour_only=colour_only,
             )
-            form_guard = protected.copy()
+            conflicts = hair_material.export(directory / "form", preview, roles, colour_jobs)
+            form_info["observed_glints"] = hair_material.observed_paths(directory / "form", src, roles, grid)
+            parsing["line_candidate_pixels"] = int(conflicts.sum())
+            parsing["line_reassigned_pixels"] = hair_material.regroup(stack, roles, conflicts)
+            write_json(directory / "surfaces.json", parsing)
+            form_guard = protected | (roles == hair_material.GROUP) | conflicts
             Image.fromarray(form_guard).save(directory / "form" / "light_protected.png")
             Image.fromarray(~colour_allowed).save(directory / "colour_protected.png")
             if not study_only:
-                jobs.extend(colour_jobs)
+                # Execute sources of colour evidence first, so a new stroke
+                # cannot claim an existing blemish or override its repair.
+                jobs = colour_jobs + jobs
         if study_only:
             form_info["applied_plan"] = "analysis"
+        elif colour_only:
+            form_info["applied_plan"] = "colour_only"
         else:
             jobs.extend(plans)
+    stack.write(layers, alpha, src)
     original = np.uint8(np.rint(src * 255))
     result = original.copy()
     changed = np.zeros_like(opaque)
@@ -445,6 +496,8 @@ def run(
                     svg, brush, opacity, info = hair_gradient.paint(
                         patch, selection, crop[:2], rec["local_box"]
                     )
+                elif action in colour_field.ACTIONS:
+                    svg, brush, opacity, info = colour_field.paint(patch, selection, rec["local_box"])
                 else:
                     patch.allowed &= ~edge_protected[sl]
                     svg, brush, opacity, info = local_colour.paint(patch, selection, rec["local_box"])
@@ -456,6 +509,8 @@ def run(
                 patch.allowed &= ~advisory[sl]
                 if auto_paint:
                     patch.allowed &= ~form_guard[sl]
+                    if action == "highlight":
+                        patch.allowed &= roles[sl] != hair_material.PALE
                 rec.update(stroke_id=selection.spec["id"], pin=selection.spec["pin"])
                 svg, brush, opacity, info = form_color.paint(
                     patch, selection, np.array(crop[:2]), part_names, lock_ids[sl], swatches, shadow_style
@@ -498,6 +553,8 @@ def run(
         write_json(directory / "colours.json", colour_info)
     if form_analysis:
         form_study.finish(directory, records, preview, original, final, form_info)
+    if auto_paint:
+        hair_material.regroup(stack, roles, conflicts)
     stack.write(directory, alpha, src)
     Image.fromarray(final).save(directory / "result.png")
     Image.fromarray(protected).save(directory / "protected.png")
@@ -531,13 +588,15 @@ def run(
         "seconds": round(time.perf_counter() - start, 2),
     }
     if auto_paint:
-        report["checkpoint"] = "studio-svg-4"
+        report["checkpoint"] = "studio-svg-5"
         report["params"]["auto_paint"] = True
+        if colour_only:
+            report["params"]["colour_only"] = True
         report["parsing"] = parsing
         report["colour_pixels"] = colour_pixels
     if form_info:
         report["form"] = form_info
-        report["params"]["shadow_style"] = shadow_style
+        report["params"]["shadow_style"] = None if colour_only else shadow_style
         report["params"]["form_guide_sha256"] = (
             detail_protection.file_digest(Path(form_guide)) if form_guide else None
         )
