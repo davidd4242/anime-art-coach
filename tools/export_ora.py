@@ -82,6 +82,10 @@ def export(source, folder, destination):
         )
 
     for name, title in (
+        ("paint/decisions", "红色修复 · 绿色保留 · 橙色复核"),
+        ("paint/highlight", "局部高光证据"),
+        ("paint/shadow", "阴影证据"),
+        ("paint/warm_edge", "交界暖色证据"),
         ("form/pose", "关节投影与不确定点"),
         ("form/folds", "衣褶方向与固定点"),
         ("form/locks", "发束可见段"),
@@ -127,6 +131,7 @@ def export(source, folder, destination):
                 add(evidence, f"{row['grid']} · {title}", encoded(Image.fromarray(rgba)), left=l, top=t)
     claimed = np.zeros_like(delta)
     names = {
+        "foreign_pigment": "孤立异色块",
         "glare": "亮纹",
         "contour": "轮廓",
         "shade": "暗斑",
@@ -169,6 +174,7 @@ def export(source, folder, destination):
             title = record["stroke_id"] + " · " + names[record["action"]] + " · " + record["address"]
         if automated:
             stage = {
+                "foreign_pigment": "孤立异色块",
                 "spill": "局部修色",
                 "transition": "局部修色",
                 "spot": "局部修色",
@@ -193,18 +199,41 @@ def export(source, folder, destination):
     if not np.array_equal(claimed, delta):
         raise ValueError("Change outside the recorded patches")
     add(paint, "原稿", encoded(Image.fromarray(before)))
-    for kind, title, blend in (
-        ("lines", "描线", "src-over"),
-        ("highlight", "高光 · 滤色", "screen"),
-        ("shadow", "阴影 · 正片叠底", "multiply"),
-        ("flat", "底色", "src-over"),
-    ):
-        path = folder / "original_layers" / f"layer_{kind}.png"
-        with Image.open(path) as layer:
-            if layer.size != size:
-                raise ValueError("Invalid paint layer dimensions")
-            data = encoded(layer.convert("RGBA" if kind == "lines" else "RGB"))
-        add(channels, title, data, "svg:" + blend)
+    if "paint" in report:
+        layers.set("name", "画法分层 · 关闭成图后显示")
+        data = folder / "paint"
+        if report["params"].get("colour_only"):
+            add(
+                channels,
+                "修复前原色 · 关闭可看修色结果",
+                encoded(Image.fromarray(raster(data / "original_marks.png", size))),
+            )
+        add(channels, "描线", encoded(Image.fromarray(raster(data / "ink.png", size))))
+        for name, title, blend, format_ in [
+            ("edge_paint", "交界暖色", "src-over", "RGBA"),
+            ("light_paint", "表面高光与反光", "src-over", "RGBA"),
+            ("multiply", "阴影 · 正片叠底", "multiply", "RGB"),
+            ("base", "底色与染色渐变", "src-over", "RGB"),
+        ]:
+            add(
+                channels,
+                title,
+                encoded(Image.fromarray(raster(data / (name + ".png"), size, format_))),
+                "svg:" + blend,
+            )
+    else:
+        for kind, title, blend in (
+            ("lines", "描线", "src-over"),
+            ("highlight", "高光 · 滤色", "screen"),
+            ("shadow", "阴影 · 正片叠底", "multiply"),
+            ("flat", "底色", "src-over"),
+        ):
+            path = folder / "original_layers" / f"layer_{kind}.png"
+            with Image.open(path) as layer:
+                if layer.size != size:
+                    raise ValueError("Invalid paint layer dimensions")
+                data = encoded(layer.convert("RGBA" if kind == "lines" else "RGB"))
+            add(channels, title, data, "svg:" + blend)
     matte = Image.new("RGBA", size, "white")
     matte.putalpha(Image.fromarray(before[..., 3]))
     add(layers, "原始透明度", encoded(matte))

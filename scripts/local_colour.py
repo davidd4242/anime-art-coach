@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import colour_field
 import cv2
+import foreign_pigment
 import hair_gradient
 import hair_islands
 import hair_material
@@ -843,6 +844,7 @@ def plan(
     hair_override,
     *,
     receivers,
+    stains,
     pose,
     safe,
     alpha,
@@ -890,6 +892,16 @@ def plan(
     for r in ramps + fields:
         x, y, end, b = r.box
         unused[y:b, x:end] &= ~r.mask()
+    # A bounded stain with a well-supported local plane has a stronger
+    # colour estimate than a broad warm-spill glaze. Give it one owner.
+    screening = []
+    isolated = foreign_pigment.assign(
+        stains, ids, names, unused, roles, report=screening, separators=dividers | interlaced
+    )
+    for item in isolated:
+        x, y, end, b = item.box
+        unused[y:b, x:end] &= ~item.mask()
+    fields.extend(isolated)
     hair_islands.pale(
         fields,
         rgb,
@@ -907,7 +919,7 @@ def plan(
         pose,
         grid,
     )
-    skin_pigment.detect(fields, rgb, lab, ids, parts, ink, ~blocked & opaque, pose, grid)
+    skin_pigment.detect(fields, rgb, lab, ids, parts, ink, ~blocked & unused, pose, grid)
     reserved = np.zeros_like(allowed)
     for ramp in ramps + fields:
         x, y, r, b = ramp.box
@@ -932,6 +944,7 @@ def plan(
     data = {
         "gradients": [{"part_id": r.part_id, "box": r.box, "grid": r.address, **r.data} for r in ramps],
         "palette_before": stats,
+        "preflight": screening,
         "skin": skin,
         "deferred": deferred,
         "proposals": [

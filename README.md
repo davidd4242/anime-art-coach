@@ -14,7 +14,7 @@
 
 从[形体与上色指南](docs/FORM.md)可以尝试骨架和衣褶分析、发束跟踪及三种局部阴影。建议第一次用 `--studio --form-study --study-only` 只看分析图。
 
-[只修异色](docs/COLOUR.md)使用 `--studio --colour-only --ora`。先区分白发底色、成组反光与孤立白线，再检查发束串色和腿部阴影。保持原有光影画法。
+[只修异色](docs/COLOUR.md)使用 `--studio --colour-only --ora`。先区分白发底色、成组反光与孤立白线，再检查发束串色和腿部阴影。保持原有光影画法。可在 `pass-1/paint/` 单独查看底色、阴影、高光、交界暖色和每处修色理由。
 
 新增[全自动分析和上色](docs/AUTOPAINT.md)。使用 `--studio --auto-paint --ora` 从一张原图推断骨架、衣褶支点、发束前后与颜色过渡，导出可独立开关的补笔组。可加 `--study-only` 先检查定位。
 

@@ -113,11 +113,11 @@ def verify_automatic(folder, report, ids, changed, parts):
     names = {p["id"]: p["part"] for p in parts["parts"]}
     kinds = ("spill", "spot", "skin", "transition", "gradient")
     isolated = params.get("colour_only", False)
-    targeted = report["checkpoint"] == "studio-svg-5"
+    targeted = report["checkpoint"] in ("studio-svg-5", "studio-svg-6")
     if targeted:
         from colour_field import ACTIONS
 
-        kinds += ACTIONS
+        kinds += ACTIONS if report["checkpoint"] == "studio-svg-6" else ACTIONS[:6]
     if isolated:
         assert report["detection"] is None and not any(report["form"]["paint_pixels"].values())
         assert not any(
@@ -203,6 +203,11 @@ def verify_automatic(folder, report, ids, changed, parts):
             assert set(rec["surface_tracks"]) == {k for pair in rec["flow_links"] for k in pair}
         elif rec["action"] in ("shadow_gap", "shadow_tint"):
             assert names[part] == "leg" and rec["zone"] in ("knee", "thigh")
+        elif rec["action"] == "foreign_pigment":
+            assert names[part] in ("hair", "leg", "arm", "sleeve")
+            assert (
+                rec["chroma_gap"] >= 14.5 and rec["ring_samples"] >= 24 and rec["surface_residual_p91"] <= 2.6
+            )
         elif rec["action"] == "hair_line":
             assert names[part] == "hair" and np.all(roles[sl][mask] == 4)
             assert rec["red_support"] >= 0.54 and rec["carrier_rgb"][0] > rec["carrier_rgb"][1]
@@ -225,6 +230,81 @@ def verify_automatic(folder, report, ids, changed, parts):
     np.testing.assert_array_equal(changed, edits)
     np.testing.assert_array_equal(codes, expected)
     assert report["colour_pixels"] == {k: int((codes == i).sum()) for i, k in enumerate(kinds, 1)}
+
+
+def verify_paint(folder, report, original, result, changed, ids):
+    """Replay the artist-style planes independently from the correction patches."""
+    d = folder / "paint"
+
+    def read(name):
+        return json.loads((d / f"{name}.json").read_text(encoding="utf-8"))
+
+    summary = read("summary")
+    assert report["paint"] == summary
+    regions = png(d / "base_id.png")
+    assert regions.shape == ids.shape and regions.dtype == np.uint16
+    palette = read("palette")
+    assert len(palette) == summary["pigments"]
+    assert (regions > 0).sum() == summary["surface_pixels"]
+    mapping = np.zeros(len(palette) + 1, int)
+    for i, entry in enumerate(palette, 1):
+        assert entry["id"] == i and entry["sample_count"] > 0
+        assert np.sum(regions == i) == entry["pixels"]
+        mapping[i] = entry["part_id"]
+    used = regions > 0
+    np.testing.assert_array_equal(mapping[regions[used]], ids[used])
+    assert np.all(original[used, 3] >= 245)
+    light = png(d / "highlight.png")
+    for file, k in [
+        ("shadow", "shadow_pixels"),
+        ("highlight", "highlight_pixels"),
+        ("warm_edge", "warm_edge_pixels"),
+    ]:
+        observed = png(d / (file + ".png"))
+        assert observed.shape == ids.shape and not observed[~used].any()
+        assert (observed >= 128).sum() == summary[k]
+    roles = png(folder / "form/hair_material_id.png")
+    assert not np.any(light[roles == 4])
+    assert ((light >= 128) & (roles == 1)).sum() == summary["light_on_pale_hair"]
+    reference = read("preflight")
+    assert len(reference) == report["parsing"]["isolated_colour_candidates"]
+    assert sum(row["area"] for row in reference) == report["parsing"]["analysis_only_reference_pixels"]
+    decisions = read("decisions")
+    assigned = {r["id"] for r in reference if r["reason"] == "passed_for_review"}
+    assert assigned == {r["preflight_id"] for r in decisions if r["action"] == "foreign_pigment"}
+    svg = (d / "evidence.svg").read_text(encoding="utf-8")
+    assert "<image" not in svg
+    state = png(d / "decision.png")
+    assert state.shape == ids.shape and state.max() <= 3
+    selected = (
+        (state > 0) | (light >= 128) | (png(d / "shadow.png") >= 128) | (png(d / "warm_edge.png") >= 128)
+    )
+    np.testing.assert_array_equal(render(svg)[..., 3] > 0, selected)
+    assert not changed[state >= 2].any()
+    for i, k in enumerate(["repair", "keep", "review"], 1):
+        assert sum(r["status"] == k for r in decisions) == summary["candidates"][k]
+        assert np.sum(state == i) == summary["decision_pixels"][k]
+    assert all(r["pixels"] > 0 and r["reason"] for r in decisions)
+    is_colour = report["params"].get("colour_only")
+    if is_colour:
+        assert not changed[state != 1].any()
+        restore = png(d / "original_marks.png")
+        np.testing.assert_array_equal(restore[..., 3], changed.astype(np.uint8) * 255)
+        np.testing.assert_array_equal(restore[changed, :3], original[changed, :3])
+    folder / "original_layers"
+    plate = png(d / "base.png").astype(np.float32) * png(d / "multiply.png") / 255.0
+    for path in (d / "light_paint.png", d / "edge_paint.png", d / "ink.png"):
+        p = png(path)
+        plate += (p[..., :3] - plate) * p[..., 3:] / 255.0
+
+    def compare(plane, expected):
+        diff = np.abs(plane - expected[..., :3])
+        assert diff[original[..., 3] != 0].max(initial=0) < 3.0
+
+    if is_colour:
+        compare(plate, result)
+        plate[changed] = restore[changed, :3]
+    compare(plate, original)
 
 
 def verify(source, folder):
@@ -253,6 +333,8 @@ def verify(source, folder):
         verify_form(folder, report, ids, changed)
     if report["params"].get("auto_paint"):
         verify_automatic(folder, report, ids, changed, parts)
+    if report.get("checkpoint") == "studio-svg-6":
+        verify_paint(folder, report, original, result, changed, ids)
     depth = png(folder / "original_layers/layer_depth.png")
     assert depth.dtype == np.uint16 and depth.shape == changed.shape
     if report.get("eye_windows", 0):

@@ -79,7 +79,7 @@ def _tracks(lab, mask, unit):
     return output
 
 
-def trace_locks(rgb, ids, names, grid, *, profiles=False):
+def trace_locks(rgb, ids, names, grid, *, profiles=False, boundary_rgb=None):
     """Track within a semantic part. Never join across a gap in coverage."""
     unit = max(1.0, min(grid.width, grid.height) / 590.0)
     height = max(15, round(13 * unit))
@@ -93,7 +93,9 @@ def trace_locks(rgb, ids, names, grid, *, profiles=False):
             continue
         sl = np.s_[y : y + h, x : x + w]
         region = ids[sl] == part
-        lab = to_lab(rgb[sl])
+        # A compact stain may create two false colour boundaries. Locate
+        # separators on the reference, but always sample axis_rgb from rgb.
+        lab = to_lab((rgb if boundary_rgb is None else boundary_rgb)[sl])
         transposed = w > 1.75 * h
         if transposed:
             lab, region = lab.transpose(1, 0, 2), region.T

@@ -14,7 +14,7 @@ Use `--studio --auto-eyes --ora` to locate the eyelids, review pupil candidates 
 
 The [form study guide](docs/FORM.en.md) covers joint uncertainty, cloth supports, hair tracks and three local shading styles. Start with `--studio --form-study --study-only` to inspect the analysis.
 
-Use [local pigment repair](docs/COLOUR.en.md) with `--studio --colour-only --ora` to distinguish pale hair from glints, remove stray pigment and preserve the lighting.
+Use [local pigment repair](docs/COLOUR.en.md) with `--studio --colour-only --ora` to distinguish pale hair from glints, remove stray pigment and preserve the lighting. See `pass-1/paint/` for independent pigment, shadow, glint and warm-edge layers and the reasons for local edits.
 
 The new [automatic paint guide](docs/AUTOPAINT.en.md) covers `--studio --auto-paint --ora`. It infers pose, garment supports and hair overlap from one source and exports separate correction groups. Add `--study-only` for analysis alone.
 

@@ -14,6 +14,16 @@ python tests/verify_studio.py --run examples/momo.png runs/clean/pass-1
 
 Automatic eye protection is enabled. Manual guides, boxes, references, explicit masks, forced repairs and lighting options are excluded. `--strength` scales the output opacity. The default `--padding 0.25` adds 25% of the box width on each horizontal side and 25% of its height above and below. Padding rounds up and stops at the canvas.
 
+## Independent paint layers
+
+Both automatic modes also export `pass-1/paint/`. The older hair classification is a compact preview. Read `base_id.png` with `palette.json` for 16-bit material IDs and `shadow.png`, `highlight.png`, `warm_edge.png` for independent 8-bit responses. A pale base can carry a highlight in the same location. A response is neither probability nor measured artist opacity. The summary and `evidence.svg` show responses of at least 128.
+
+`preflight.json` lists compact foreign pigments, including those stopped by boundaries. A plane fitted to an unbroken ring of neighbouring pigment can provide a temporary input for pose and hair tracking. The input does not replace the original source, ink, depth, or write permissions. Repeated motifs, encircling decorations, insufficient support or uncertain ownership prevent an automatic repair. A conservative eye window still vetoes edits even if it includes hair.
+
+`decisions.json` explains proposed strokes. `decision.png` uses 1 for repair, 2 for keep and 3 for review. Protected strokes cannot be overwritten. The coloured diagnostic and the SVG show red, green and orange respectively. Check `change_mask.png` in the parent directory for actual changes. Colour ID 12 is a compact off-palette stain on a smooth material.
+
+In Krita hide the final group and show the separate paint group. The bottom-to-top stack is `base.png`, `multiply.png` (multiply), `light_paint.png`, `edge_paint.png`, and `ink.png` (normal). Apply source alpha to the whole group once. In colour-only mode `original_marks.png` restores pre-repair pixels above the ink. Hide this layer to inspect the cleaned plate. In full-paint mode the study stack represents the source. Small quantization differences are expected when recomposing the estimated 8-bit layers. Keep the older screen-based stack separate.
+
 ## Review
 
 * `hair_continuation.png` identifies forelocks rejoined after a headpiece prediction cut through two continuous colours. The raw class and vote maps remain available. The part map uses the refined labels.

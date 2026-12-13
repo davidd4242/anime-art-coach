@@ -13,6 +13,7 @@ import cv2
 import detail_protection
 import eye_locator
 import figure_parts
+import foreign_pigment
 import form_color
 import form_pose
 import form_study
@@ -22,7 +23,9 @@ import hair_material
 import illustration_models
 import local_colour
 import numpy as np
+import paint_planes
 import pigment_edge
+import pigment_review
 import studio_models
 from colorfix import load_source, to_lab
 from eye_study import study_windows
@@ -299,14 +302,20 @@ def run(
     depth = studio_models.depth(model_files["depth"], preview, visible)
     Image.fromarray(np.uint16(np.rint(depth * 65535))).save(layers / "layer_depth.png")
     roles = None
+    boundary_rgb = None
 
     pose = None
     fringe = None
     if auto_paint:
-        labels, confidence, semantic, votes, pose, parsing = figure_parts.parse(
-            preview, visible, stack.lines[..., 3], depth, model_files, grid
-        )
         lab = to_lab(src)
+        stains = foreign_pigment.evidence(src, lab, stack.lines[..., 3], depth, visible & opaque, grid)
+        reference = foreign_pigment.for_parsing(preview, stains)
+        boundary_rgb = foreign_pigment.for_locks(src, stains)
+        labels, confidence, semantic, votes, pose, parsing = figure_parts.parse(
+            reference, visible, stack.lines[..., 3], depth, model_files, grid
+        )
+        parsing["isolated_colour_candidates"] = len(stains)
+        parsing["analysis_only_reference_pixels"] = int(sum(c.mask().sum() for c in stains))
         joined = hair_material.bridge(labels, stack.lines[..., 3], lab, depth)
         labels[joined] = PART_NAMES.index("hair")
         confidence[joined] = 0.76
@@ -401,6 +410,7 @@ def run(
             fringe=fringe,
             illumination=light if certainty >= 0.20 else (0, -1),
             material=roles,
+            boundary_rgb=boundary_rgb,
         )
         if auto_paint:
             original_ink = stack.lines[..., 3].copy()
@@ -433,18 +443,52 @@ def run(
                 surface,
                 eligible,
                 receivers=repairs,
+                stains=stains,
                 pose=pose,
                 safe=~locked & ~geometry.eyes & visible,
                 alpha=alpha if alpha is not None else np.full(ids.shape, 255, np.uint8),
                 roles=roles,
                 colour_only=colour_only,
             )
+            # Classify colour, illumination and layer edges independently.
+            # All evidence is measured on the input before the first stroke.
+            lab = to_lab(src)
+            # A conservative eye window can contain the overlying fringe.
+            # It still vetoes ALL writeback, but hair remains observable.
+            read_area = opaque & visible & ((labels == PART_NAMES.index("hair")) | (~locked & ~geometry.eyes))
+            parsing["hair_read_inside_eye_guard"] = int(np.sum(read_area & (locked | geometry.eyes)))
+            planes = paint_planes.read(
+                lab,
+                ids,
+                parts,
+                read_area,
+                original_ink,
+                roles,
+                screen=stack.highlight.max(2),
+            )
+            colour_jobs, veto, state, decisions = pigment_review.assess(
+                colour_jobs, planes, lab, ids, original_ink, depth, roles, parts
+            )
+            del lab
+            colour_allowed &= ~veto
+            protected |= veto
+            edge_protected |= veto
             conflicts = hair_material.export(directory / "form", preview, roles, colour_jobs)
             form_info["observed_glints"] = hair_material.observed_paths(directory / "form", src, roles, grid)
             parsing["line_candidate_pixels"] = int(conflicts.sum())
             parsing["line_reassigned_pixels"] = hair_material.regroup(stack, roles, conflicts)
+            destination = directory / "paint"
+            destination.mkdir()
+            if not colour_only:
+                material_summary = paint_planes.export(
+                    destination, stack, planes, parts, state, conflicts, roles, preview
+                )
             write_json(directory / "surfaces.json", parsing)
-            form_guard = protected | (roles == hair_material.GROUP) | conflicts
+            # Retain measured source glints. Never turn a review into a
+            # lighting stroke or a generic contour fix.
+            detail_mask = (planes.light >= 128) | (planes.edge >= 128)
+            form_guard = protected | (roles == hair_material.GROUP) | conflicts | detail_mask
+            protected |= detail_mask
             Image.fromarray(form_guard).save(directory / "form" / "light_protected.png")
             Image.fromarray(~colour_allowed).save(directory / "colour_protected.png")
             if not study_only:
@@ -516,6 +560,8 @@ def run(
                     patch, selection, np.array(crop[:2]), part_names, lock_ids[sl], swatches, shadow_style
                 )
             elif action == "contour":
+                if auto_paint:
+                    patch.allowed &= ~detail_mask[sl]
                 svg, brush, opacity, info = contour_repair.stroke(selection, patch, np.array(crop[:2]), ratio)
                 info.update(reference_count=outline_refs, outline_ratio=round(ratio, 4))
             elif action == "ink":
@@ -554,6 +600,18 @@ def run(
     if form_analysis:
         form_study.finish(directory, records, preview, original, final, form_info)
     if auto_paint:
+        if colour_only:
+            material_summary = paint_planes.export(
+                destination, stack, planes, parts, state, conflicts, roles, preview, original, changed
+            )
+        write_json(destination / "preflight.json", colour_info["preflight"])
+        write_json(destination / "decisions.json", decisions)
+        write_json(destination / "palette.json", planes.palette)
+        material_summary["candidates"] = {
+            status: sum(r["status"] == status for r in decisions) for status in ("repair", "review", "keep")
+        }
+        write_json(destination / "summary.json", material_summary)
+        del planes
         hair_material.regroup(stack, roles, conflicts)
     stack.write(directory, alpha, src)
     Image.fromarray(final).save(directory / "result.png")
@@ -588,7 +646,8 @@ def run(
         "seconds": round(time.perf_counter() - start, 2),
     }
     if auto_paint:
-        report["checkpoint"] = "studio-svg-5"
+        report["checkpoint"] = "studio-svg-6"
+        report["paint"] = material_summary
         report["params"]["auto_paint"] = True
         if colour_only:
             report["params"]["colour_only"] = True

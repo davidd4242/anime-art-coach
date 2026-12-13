@@ -136,6 +136,7 @@ def study(
     fringe=None,
     illumination=(0, -1),
     material=None,
+    boundary_rgb=None,
 ):
     folder = directory / "form"
     folder.mkdir()
@@ -160,7 +161,9 @@ def study(
         from paint_automation import cloth_supports
 
         cloth_supports(folds, pins, ids, pose, grid)
-    locks, records = lock_flow.trace_locks(rgb, working, kinds, grid, profiles=illustration_pose is not None)
+    locks, records = lock_flow.trace_locks(
+        rgb, working, kinds, grid, profiles=illustration_pose is not None, boundary_rgb=boundary_rgb
+    )
     surface = None
     if illustration_pose:
         if fringe is not None:

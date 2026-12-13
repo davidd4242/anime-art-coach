@@ -9,7 +9,15 @@ import numpy as np
 from colorfix import from_lab
 from svg_repair import Skip, document, render
 
-ACTIONS = ("shadow_tint", "shadow_gap", "hair_patch", "hair_split", "hair_underlay", "hair_line")
+ACTIONS = (
+    "shadow_tint",
+    "shadow_gap",
+    "hair_patch",
+    "hair_split",
+    "hair_underlay",
+    "hair_line",
+    "foreign_pigment",
+)
 
 
 def ease(x):
