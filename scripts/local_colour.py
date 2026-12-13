@@ -17,6 +17,7 @@ import hair_material
 import numpy as np
 import skin_pigment
 from colorfix import from_lab, to_lab
+from svg_curves import coverage, outline
 from svg_repair import Skip, color, document, render
 
 BASIC = ("spill", "spot", "skin", "transition", "gradient")
@@ -40,19 +41,6 @@ def _vector(v):
 def _ease(x):
     a = np.clip(x, 0, 1)
     return a * a * (3 - 2 * a)
-
-
-def _glaze_path(region):
-    grown = cv2.dilate(np.uint8(region), np.ones((5, 5), np.uint8))
-    contours, _ = cv2.findContours(grown, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    parts = []
-    for path in contours:
-        pts = cv2.approxPolyDP(path, 0.66, True).reshape(-1, 2)
-        if len(pts) > 2:
-            parts.append("M" + "L".join(f"{x + 0.5},{y + 0.5}" for x, y in pts) + "Z")
-    if not parts:
-        raise Skip("no continuous colour patch")
-    return "".join(parts)
 
 
 @dataclass
@@ -79,10 +67,10 @@ def paint(patch, glaze, local):
     mask *= (patch.parts == glaze.part_id) & patch.allowed & patch.target & (patch.ink < 0.08)
     if np.sum(mask > 0.01) < 5:
         raise Skip("no unclaimed pixels in the same colour field")
-    path = _glaze_path(mask > 0)
-    svg = document(mask.shape, f'<path fill="{color(glaze.tint)}" d="{path}"/>')
+    path = outline(mask > 0)
+    svg = document(mask.shape, f'<path fill-rule="evenodd" fill="{color(glaze.tint)}" d="{path}"/>')
     image = render(svg)
-    opacity = mask * image[..., 3]
+    opacity = coverage(patch.rgb, image, mask)
     return svg, image[..., :3], opacity, dict(glaze.info, part_id=glaze.part_id, glaze_rgb=color(glaze.tint))
 
 

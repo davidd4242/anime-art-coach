@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -199,6 +200,13 @@ def write_patch(folder, rec, patch, svg, brush, opacity, strength, sl, original,
     # Zero such coverage before a later brush legitimately touches that pixel.
     # Every rasterized correction then has exactly one owner in the ORA.
     mask[~hit] = 0
+    paths = re.findall(r' d="([^"]+)"', svg)
+    rec["vector"] = {
+        "paths": len(paths),
+        "cubic_segments": sum(d.count("C") for d in paths),
+        "line_segments": sum(len(re.findall("[LlHhVv]", d)) for d in paths),
+        "partial_pixels": int(np.sum((mask > 0) & (mask < 255))),
+    }
     Image.fromarray(mask).save(folder / "opacity.png")
     result[sl][hit] = pixels[hit]
     changed[sl] |= hit
@@ -647,7 +655,7 @@ def run(
         "seconds": round(time.perf_counter() - start, 2),
     }
     if auto_paint:
-        report["checkpoint"] = "studio-svg-6"
+        report["checkpoint"] = "studio-svg-7"
         report["paint"] = material_summary
         report["params"]["auto_paint"] = True
         if colour_only:

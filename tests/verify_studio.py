@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -113,11 +114,11 @@ def verify_automatic(folder, report, ids, changed, parts):
     names = {p["id"]: p["part"] for p in parts["parts"]}
     kinds = ("spill", "spot", "skin", "transition", "gradient")
     isolated = params.get("colour_only", False)
-    targeted = report["checkpoint"] in ("studio-svg-5", "studio-svg-6")
+    targeted = report["checkpoint"] in ("studio-svg-5", "studio-svg-6", "studio-svg-7")
     if targeted:
         from colour_field import ACTIONS
 
-        kinds += ACTIONS if report["checkpoint"] == "studio-svg-6" else ACTIONS[:6]
+        kinds += ACTIONS if report["checkpoint"] in ("studio-svg-6", "studio-svg-7") else ACTIONS[:6]
     if isolated:
         assert report["detection"] is None and not any(report["form"]["paint_pixels"].values())
         assert not any(
@@ -349,7 +350,7 @@ def verify(source, folder):
         verify_form(folder, report, ids, changed)
     if report["params"].get("auto_paint"):
         verify_automatic(folder, report, ids, changed, parts)
-    if report.get("checkpoint") == "studio-svg-6":
+    if report.get("checkpoint") in ("studio-svg-6", "studio-svg-7"):
         verify_paint(folder, report, original, result, changed, ids)
     depth = png(folder / "original_layers/layer_depth.png")
     assert depth.dtype == np.uint16 and depth.shape == changed.shape
@@ -389,6 +390,16 @@ def verify(source, folder):
         svg = (path / "repair.svg").read_text(encoding="utf-8")
         assert "<path" in svg and "<image" not in svg
         brush = render(svg)
+        if report.get("checkpoint") == "studio-svg-7" or "vector" in patch:
+            paths = re.findall(r' d="([^"]+)"', svg)
+            assert paths and all("C" in d and not re.search("[LlHhVv]", d) for d in paths)
+            assert not np.any((mask > 0) & (brush[..., 3] == 0))
+            assert patch["vector"] == {
+                "paths": len(paths),
+                "cubic_segments": sum(v.count("C") for v in paths),
+                "line_segments": 0,
+                "partial_pixels": int(np.sum((mask > 0) & (mask < 255))),
+            }
         weight = mask[..., None].astype(np.float32) / 255
         base = before[..., :3].astype(np.float32) / 255
         rgb = np.uint8(np.rint((base + weight * (brush[..., :3] - base)) * 255))

@@ -12,6 +12,7 @@ from paint_guards import structural_marks
 from paint_study import detail_floor, gray
 from PIL import Image
 from skimage.morphology import skeletonize
+from svg_curves import outline, point
 
 
 @dataclass
@@ -51,10 +52,6 @@ def color(rgb):
     return "#" + "".join(f"{v:02x}" for v in np.uint8(np.clip(np.rint(rgb * 255), 0, 255)))
 
 
-def point(p):
-    return f"{p[0]:.3f},{p[1]:.3f}"
-
-
 def gradient_svg(mask, sample, rgb):
     """Robustly fit a local colour plane, then project it onto the main colour axis."""
     y, x = np.nonzero(sample)
@@ -84,23 +81,14 @@ def gradient_svg(mask, sample, rgb):
     p = centre + axis * span.min()
     q = centre + axis * span.max()
     start, end = np.dot(np.r_[p, 1.0], coeff), np.dot(np.r_[q, 1.0], coeff)
-    # One pixel of bleed allows resvg to anti-alias; a separate mask clips writeback.
-    support = cv2.dilate(mask.astype(np.uint8), np.ones((3, 3), np.uint8))
-    contours, _ = cv2.findContours(support, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    paths = []
-    for contour in contours:
-        pts = cv2.approxPolyDP(contour, 0.45, True).reshape(-1, 2)
-        if len(pts) >= 3:
-            paths.append("M" + " L".join(map(point, pts + 0.5)) + " Z")
-    if not paths:
-        raise Skip("no paintable contour")
+    path = outline(mask)
     body = (
         f'<defs><linearGradient id="paint" gradientUnits="userSpaceOnUse" '
         f'x1="{p[0]:.3f}" y1="{p[1]:.3f}" x2="{q[0]:.3f}" y2="{q[1]:.3f}">\n'
         f'  <stop offset="0" stop-color="{color(start)}"/>\n'
         f'  <stop offset="1" stop-color="{color(end)}"/>\n'
         "</linearGradient></defs>\n"
-        f'<path fill="url(#paint)" fill-rule="evenodd" d="{" ".join(paths)}"/>'
+        f'<path fill="url(#paint)" fill-rule="evenodd" d="{path}"/>'
     )
     return document(mask.shape, body), mask
 

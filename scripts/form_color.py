@@ -19,7 +19,8 @@ from fold_study import CLOTH, relation
 from scipy.interpolate import PchipInterpolator
 from scipy.ndimage import gaussian_filter1d
 from shadow_color import remove_islands, screening
-from svg_repair import Skip, color, document, point, render
+from svg_curves import ribbon_path
+from svg_repair import Skip, color, document, render
 
 MODES = ("turn", "contact", "bounce", "highlight")
 STYLES = ("hybrid", "cel", "wash")
@@ -218,10 +219,7 @@ def _support(patch, line, n, spec, part_names):
 def _curve(coords):
     """A smooth open cubic spline with endpoint tangents in crop coordinates."""
     tangent = np.gradient(coords, axis=0) / 3.0
-    blocks = []
-    for i, end in enumerate(coords[1:]):
-        blocks.append(f"C{point(coords[i] + tangent[i])} {point(end - tangent[i + 1])} {point(end)}")
-    return " ".join(blocks)
+    return np.stack([coords[:-1], (coords + tangent)[:-1], (coords - tangent)[1:], coords[1:]], axis=1)
 
 
 def _ribbon_svg(shape, inner, outer, paints):
@@ -229,7 +227,7 @@ def _ribbon_svg(shape, inner, outer, paints):
     starts = []
     for fraction, shade in zip(np.linspace(0, 1, len(paints)), paints):
         starts.append(f'<stop offset="{fraction:.5f}" stop-color="{color(shade)}"/>')
-    path = f"M{point(p)} {_curve(inner)} L{point(outer[-1])} {_curve(outer[::-1])} Z"
+    path = ribbon_path(_curve(inner), _curve(outer))
     body = (
         f'<defs><linearGradient id="wash" gradientUnits="userSpaceOnUse" '
         f'x1="{p[0]:.2f}" y1="{p[1]:.2f}" x2="{q[0]:.2f}" y2="{q[1]:.2f}">\n'

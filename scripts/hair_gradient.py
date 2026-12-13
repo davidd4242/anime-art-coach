@@ -13,6 +13,7 @@ import numpy as np
 from colorfix import from_lab
 from hair_surface import panels
 from scipy.ndimage import gaussian_filter1d
+from svg_curves import coverage, ribbon_edges, ribbon_path
 from svg_repair import Skip, color, document, render
 
 
@@ -86,10 +87,6 @@ def _cut(rows, values):
     return int(cluster[-1]), len(cluster)
 
 
-def _path(x, y):
-    return "M" + "L".join(f"{a:.2f} {b:.2f}" for a, b in zip(x, y)) + "Z"
-
-
 @dataclass
 class Ramp:
     part_id: int
@@ -112,25 +109,32 @@ class Ramp:
         y = y - origin[1] + 0.5
         left = left - origin[0]
         right = right - origin[0]
-        idx = np.unique(np.linspace(0, len(y) - 1, min(len(y), 42)).round().astype(int))
+        inner, outer = ribbon_edges(left, right, y)
         rows = np.unique(np.linspace(0, len(y) - 1, min(len(y), 25)).round().astype(int))
         width = self.tones.shape[1]
         palette = np.uint8(np.rint(255 * self.tones[rows]))
-        defs = []
+        # Each internal strip reaches past the same outer edge. Clip the
+        # group once to the measured rails, so dozens of translucent edges
+        # cannot accumulate into a jagged opaque staircase. Permission to
+        # paint still comes exclusively from the per-pixel opacity mask.
+        defs = [f'<clipPath id="ribbon"><path d="{ribbon_path(inner, outer)}"/></clipPath>']
         strokes = []
+        bleed = np.array([1.5, 0.0])
         for i in range(width):
-            contours = left + (right - left) * (i / width)
-            line = np.r_[contours[idx], right[idx[::-1]]]
-            path = _path(line, np.r_[y[idx], y[idx[::-1]]])
+            rail = inner + (outer - inner) * (i / width) if i else inner - bleed
+            path = ribbon_path(rail, outer + bleed)
             stops = "".join(
-                f'<stop offset="{v / (len(y) - 1):.5f}" stop-color="#{r:02x}{g:02x}{b:02x}"/>'
+                f'<stop offset="{(y[v] - y[0]) / (y[-1] - y[0]):.6f}" stop-color="#{r:02x}{g:02x}{b:02x}"/>'
                 for v, (r, g, b) in zip(rows, palette[:, i])
             )
             defs.append(
                 f'<linearGradient id="p{i}" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="{y[0]}" y2="{y[-1]}">{stops}</linearGradient>'
             )
             strokes.append(f'<path d="{path}" fill="url(#p{i})"/>')
-        return document(shape, "<defs>" + "".join(defs) + "</defs>" + "".join(strokes))
+        return document(
+            shape,
+            "<defs>" + "".join(defs) + '</defs><g clip-path="url(#ribbon)">' + "".join(strokes) + "</g>",
+        )
 
 
 def _ramp(rows, values, seg, links, index, part, ids, lab, ink, permit, grid, locks):
@@ -296,4 +300,9 @@ def paint(patch, selection, origin, local_box):
         raise Skip("unconfirmed hair ramp")
     svg = selection.svg(mask.shape, origin)
     vector = render(svg)
-    return svg, vector[..., :3], mask * vector[..., 3], dict(selection.data, part_id=selection.part_id)
+    return (
+        svg,
+        vector[..., :3],
+        coverage(patch.rgb, vector, mask),
+        dict(selection.data, part_id=selection.part_id),
+    )

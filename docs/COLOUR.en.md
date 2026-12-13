@@ -28,6 +28,12 @@ On flat artwork, one material label may span multiple pieces. The reader samples
 
 In Krita hide the final group and show the separate paint group. The bottom-to-top stack is `base.png`, `multiply.png` (multiply), `light_paint.png`, `edge_paint.png`, and `ink.png` (normal). Apply source alpha to the whole group once. In colour-only mode `original_marks.png` restores pre-repair pixels above the ink. Hide this layer to inspect the cleaned plate. In full-paint mode the study stack represents the source. Small quantization differences are expected when recomposing the estimated 8-bit layers. Keep the older screen-based stack separate.
 
+## Cubic repair paths
+
+The same commands now produce `studio-svg-7` in automatic mode. Closed correction contours use cubic Bézier segments with shared tangents. The fitter subdivides bends while bounding the displacement of every source interval relative to its two banks of pixel centres. Long perpendicular edges meet over half a pixel. Independent islands have separate colour gradients and holes use even-odd filling.
+
+Hair gradients share a shape-preserving fit for position and positive width. The outer silhouette clips all overlapping strips once. For premixed isolated stains, the carrier paint can extend one pixel under the final matte. See `bleed_px` and the per-brush `vector` counts in `report.json`. The diagnostic SVGs keep the exact pixel support of the observations.
+
 ## Review
 
 * `hair_continuation.png` identifies forelocks rejoined after a headpiece prediction cut through two continuous colours. The raw class and vote maps remain available. The part map uses the refined labels.
@@ -35,4 +41,4 @@ In Krita hide the final group and show the separate paint group. The bottom-to-t
 * `form/observed_glints.svg` traces grouped short reflections already present in dyed hair. Each path uses the median source colour and its footprint follows the measured support. These paths are diagnostic. A line on a dyed tip needs a supporting lock and matching tangent. Colour propagates only through connected regions. At a pale fork, each side supplies its own reference. True overlap edges are retained.
 * Skin uses observed Lab colours of lit and shadowed areas on the same limb. A pale gap in a knee shadow needs darker samples on both sides. Poses with crossed limbs, unusual dyes and deliberately linear highlights can remain ambiguous.
 * Read `change_mask.png` for actual edits. `colour_id.png` uses 1 for spill, 2 for spots, 3 and 4 for full-paint complexion and small transitions, 5 for continuous dye gradients, 6 and 7 for shadow fringes and gaps, 8 and 9 for pale hair and split tips, 10 for residual pigment under a hem and 11 for isolated lines on red hair. Colour-only runs have zero new lighting pixels. Check `colours.json` and `report.json` for per-area evidence.
-* Replay each `patches/` entry using its source crop, `repair.svg` and `opacity.png`. Precise colour fields use same-colour pixel spans. Gradients follow curved hair surfaces. Krita can toggle groups in `result.ora`. Prefer the direct PNG when preserving invisible RGB at zero alpha.
+* Replay each `patches/` entry using its source crop, `repair.svg` and `opacity.png`. Render the SVG at crop size and blend its RGB with the source RGB using `opacity.png` divided by 255. This weight already accounts for vector coverage and protection. Keep the original alpha. Krita can toggle groups in `result.ora`. Prefer the direct PNG when preserving invisible RGB at zero alpha.
