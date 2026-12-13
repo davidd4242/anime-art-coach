@@ -356,9 +356,12 @@ def pale_fixes(fields, rgb, lab, ids, names, opaque, ink, allowed, grid, limit, 
     short = min(ids.shape)
     border = cv2.distanceTransform(np.uint8(hair), cv2.DIST_L2, 5)
     light = hair & (a > 6) & (a < 25) & (tone > 6.5) & (l > 72) & (np.abs(b) < 9) & (border >= 2)
-    n, cc, stats, _ = cv2.connectedComponentsWithStats(
-        cv2.morphologyEx(np.uint8(light), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-    )
+    # Two samples at reduced resolution can already straddle separate
+    # locks. Never close the gap between them just to grow a candidate.
+    seeds = np.uint8(light)
+    if short * 0.0015 >= 2:
+        seeds = cv2.morphologyEx(seeds, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    n, cc, stats, _ = cv2.connectedComponentsWithStats(seeds)
     donor = (tone < 5.6) & (a < 14) & (l > 68) & hair & (np.abs(b) < 17) & (ink < 0.09) & allowed
     references = _references(lab, locks, tracks, donor)
     for i in range(1, n):
@@ -375,7 +378,7 @@ def pale_fixes(fields, rgb, lab, ids, names, opaque, ink, allowed, grid, limit, 
             continue
         if (ink[view][mask] > 0.08).mean() > 0.14 or np.median(border[view][mask]) < max(2, 0.0015 * short):
             continue
-        radius = max(3, round(short * 0.0024))
+        radius = max(2, round(short * 0.0024))
         u, v = max(0, x - radius), max(0, y - radius)
         sl = np.s_[v : y + h + radius, u : x + w + radius]
         island = (cc[sl] == i) & light[sl] & (locks[sl] == k)

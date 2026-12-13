@@ -86,6 +86,18 @@ def boundaries(locks, tracks, depth, ink, grid):
         agreement = abs(np.sum(_tangents(a, x, y) * _tangents(b, x, y), axis=1))
         tangent = float(np.median(agreement))
         front = back = None
+        # At a coarse scale a short transverse ink stroke can cover a
+        # sizeable fraction of the contact. Check its extent along the
+        # seam. Do not promote a broken line spread along the whole seam.
+        local_ink = False
+        if reach <= 3 and 0.18 <= outlined < 0.30 and jump < 0.012 and tangent > 0.98 and good.mean() >= 0.70:
+            along = x if np.ptp(x) > np.ptp(y) else y
+            span = np.ptp(along)
+            local_ink = bool(
+                span >= 16 * reach
+                and np.ptp(along[line > 0.09]) < 0.25 * span
+                and (line > 0.23).mean() < 0.16
+            )
         if len(difference) >= max(4, 0.22 * len(edges)) and abs(delta) > 0.052 and consistent >= 0.78:
             status = "occluded"
             front, back = (i, j) if delta > 0 else (j, i)
@@ -99,7 +111,7 @@ def boundaries(locks, tracks, depth, ink, grid):
             and tangent >= 0.91
             and np.percentile(agreement, 20) > 0.77
             and jump < 0.022
-            and outlined < 0.18
+            and (outlined < 0.18 or local_ink)
         ):
             status = "continuous"
         else:
@@ -107,6 +119,10 @@ def boundaries(locks, tracks, depth, ink, grid):
         if status != "continuous":
             guard[ay, ax] = 1
             guard[by, bx] = 1
+        elif local_ink:
+            marked = line > 0.09
+            guard[ay[marked], ax[marked]] = 1
+            guard[by[marked], bx[marked]] = 1
         mean = np.array([x.mean(), y.mean()])
         k = np.argmin((x - mean[0]) ** 2 + (y - mean[1]) ** 2)
         results.append(
@@ -120,6 +136,7 @@ def boundaries(locks, tracks, depth, ink, grid):
                 "median_depth_gap": round(jump, 5) if len(difference) else None,
                 "tangent_agreement": round(tangent, 4),
                 "ink_fraction": round(outlined, 4),
+                "local_ink_guard": local_ink and status == "continuous",
                 "grid": grid.locate(int(x[k]), int(y[k])),
                 "box": [int(x.min()), int(y.min()), int(x.max()) + 1, int(y.max()) + 1],
             }

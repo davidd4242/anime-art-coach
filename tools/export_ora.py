@@ -112,6 +112,21 @@ def export(source, folder, destination):
                 else:
                     layer = im.convert("RGB")
                 add(maps, title, encoded(layer), visible=name == "targets")
+    mark_file = folder / "paint/stroke_flags.png"
+    if mark_file.is_file():
+        flags = raster(mark_file, size, "L")
+        if np.any((flags != 0) & delta):
+            raise ValueError("A protected mark has been changed")
+        for flag, title, tint in (
+            (1, "重复点纹", (239, 161, 33)),
+            (2, "平行色带", (23, 167, 146)),
+            (4, "阴影内的局部反光", (96, 148, 255)),
+        ):
+            hit = (flags & flag) != 0
+            if hit.any():
+                rgba = np.zeros((*hit.shape, 4), np.uint8)
+                rgba[hit] = [*tint, 220]
+                add(maps, title, encoded(Image.fromarray(rgba)), visible=False)
     eye_file = folder / "eyes.json"
     if eye_file.exists():
         eyes = json.loads(eye_file.read_text(encoding="utf-8"))
@@ -150,7 +165,7 @@ def export(source, folder, destination):
         "hair_patch": "白发串色",
         "hair_split": "分叉处亮点",
         "hair_underlay": "遮挡下的残色",
-        "hair_line": "红发孤立白线",
+        "hair_line": "染发区孤立亮线",
         "taper_dye": "窄发束断白与渐变",
         "pale_stain": "白发残色",
         "inner_lock": "遮挡处内层发色",
@@ -189,7 +204,7 @@ def export(source, folder, destination):
                 "hair_patch": "白发串色",
                 "hair_split": "发束分叉",
                 "hair_underlay": "遮挡残片",
-                "hair_line": "红发孤立白线",
+                "hair_line": "染发区孤立亮线",
                 "taper_dye": "窄发束断白与渐变",
                 "pale_stain": "白发残色",
                 "inner_lock": "遮挡处内层发色",

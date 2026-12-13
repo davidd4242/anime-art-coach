@@ -104,13 +104,13 @@ class Ramp:
     def job(self):
         return "gradient", self.box, self, self.address
 
-    def svg(self, shape, origin):
+    def svg(self, shape, origin, *, choices=None):
         """Overlapping vector strips avoid hairline gaps in separately rendered cells."""
         left, right, y = self.rows.T
         y = y - origin[1] + 0.5
         left = left - origin[0]
         right = right - origin[0]
-        inner, outer = flow_spline.ribbon(left, right, y) or ribbon_edges(left, right, y)
+        inner, outer = flow_spline.ribbon(left, right, y, choices=choices) or ribbon_edges(left, right, y)
         rows = np.unique(np.linspace(0, len(y) - 1, min(len(y), 25)).round().astype(int))
         width = self.tones.shape[1]
         palette = np.uint8(np.rint(255 * self.tones[rows]))
@@ -306,11 +306,12 @@ def paint(patch, selection, origin, local_box):
     mask *= (patch.parts == selection.part_id) & patch.allowed & patch.target & (patch.ink < 0.08)
     if np.sum(mask > 0.10) < 10:
         raise Skip("unconfirmed hair ramp")
-    svg = selection.svg(mask.shape, origin)
+    choices = []
+    svg = selection.svg(mask.shape, origin, choices=choices)
     vector = render(svg)
     return (
         svg,
         vector[..., :3],
         coverage(patch.rgb, vector, mask),
-        dict(selection.data, part_id=selection.part_id),
+        dict(selection.data, part_id=selection.part_id, curve_choices=choices),
     )

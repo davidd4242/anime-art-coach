@@ -12,6 +12,7 @@ import colour_field
 import contour_repair
 import cv2
 import detail_protection
+import dye_family
 import eye_locator
 import figure_parts
 import foreign_pigment
@@ -28,6 +29,7 @@ import numpy as np
 import paint_planes
 import pigment_edge
 import pigment_review
+import stroke_context
 import studio_models
 from colorfix import load_source, to_lab
 from eye_study import study_windows
@@ -321,13 +323,19 @@ def run(
     if auto_paint:
         lab = to_lab(src)
         stains = foreign_pigment.evidence(src, lab, stack.lines[..., 3], depth, visible & opaque, grid)
-        reference = foreign_pigment.for_parsing(preview, stains)
-        boundary_rgb = foreign_pigment.for_locks(src, stains)
+        proxy, repeat_pixels = stroke_context.structure_plate(src, lab, visible & opaque)
+        draft = src if proxy is None else proxy
+        reference = foreign_pigment.for_parsing(
+            preview if proxy is None else plate_for_models(proxy, alpha), stains
+        )
+        boundary_rgb = foreign_pigment.for_locks(draft, stains) if stains else proxy
+        del draft, proxy
         labels, confidence, semantic, votes, pose, parsing = figure_parts.parse(
             reference, visible, stack.lines[..., 3], depth, model_files, grid
         )
         parsing["isolated_colour_candidates"] = len(stains)
         parsing["analysis_only_reference_pixels"] = int(sum(c.mask().sum() for c in stains))
+        parsing["analysis_only_pattern_pixels"] = repeat_pixels
         joined = hair_material.bridge(labels, stack.lines[..., 3], lab, depth)
         continuity = hair_flow.recover(labels, lab, stack.lines[..., 3], opaque & visible)
         parsing["hair_recovered_pixels"] = int(continuity.sum())
@@ -339,7 +347,10 @@ def run(
         Image.fromarray(joined).save(directory / "hair_continuation.png")
         fringe = pigment_edge.find(src, labels, stack.lines[..., 3], opaque)
         repairs = hair_islands.reassign(lab, labels, confidence, opaque, stack.lines[..., 3])
-        roles = hair_material.analyse(src, lab, (labels == PART_NAMES.index("hair")) & opaque)
+        hair = (labels == PART_NAMES.index("hair")) & opaque
+        family = dye_family.measure(src, hair)
+        parsing["dye_family"] = family.describe() if family else None
+        roles = hair_material.analyse(src, lab, hair, family=family)
         parsing["white_pigment_pixels"] = int((roles == hair_material.PALE).sum())
         parsing["grouped_reflection_pixels"] = int((roles == hair_material.GROUP).sum())
         parsing["diffuse_reassigned_pixels"] = hair_material.regroup(stack, roles)
@@ -442,6 +453,23 @@ def run(
                 & ~geometry.eyes
                 & (labels == PART_NAMES.index("hair"))
             )
+            # Classify colour, illumination and layer edges independently.
+            # All evidence is measured on the input before the first stroke.
+            lab = to_lab(src)
+            # A conservative eye window can contain the overlying fringe.
+            # It still vetoes ALL writeback, but hair remains observable.
+            read_area = opaque & visible & ((labels == PART_NAMES.index("hair")) | (~locked & ~geometry.eyes))
+            parsing["hair_read_inside_eye_guard"] = int(np.sum(read_area & (locked | geometry.eyes)))
+            planes = paint_planes.read(
+                lab,
+                ids,
+                parts,
+                read_area,
+                original_ink,
+                roles,
+                screen=stack.highlight.max(2),
+                face_windows=paint_planes.eye_margins(opaque & visible & eye_guard, studies_of_eyes),
+            )
             colour_jobs, colour_allowed, colour_info = local_colour.plan(
                 src,
                 ids,
@@ -464,25 +492,11 @@ def run(
                 safe=~locked & ~geometry.eyes & visible,
                 alpha=alpha if alpha is not None else np.full(ids.shape, 255, np.uint8),
                 roles=roles,
+                family=family,
+                evidence=planes,
+                lab=lab,
                 colour_only=colour_only,
                 pale_insets=pale_insets,
-            )
-            # Classify colour, illumination and layer edges independently.
-            # All evidence is measured on the input before the first stroke.
-            lab = to_lab(src)
-            # A conservative eye window can contain the overlying fringe.
-            # It still vetoes ALL writeback, but hair remains observable.
-            read_area = opaque & visible & ((labels == PART_NAMES.index("hair")) | (~locked & ~geometry.eyes))
-            parsing["hair_read_inside_eye_guard"] = int(np.sum(read_area & (locked | geometry.eyes)))
-            planes = paint_planes.read(
-                lab,
-                ids,
-                parts,
-                read_area,
-                original_ink,
-                roles,
-                screen=stack.highlight.max(2),
-                face_windows=paint_planes.eye_margins(opaque & visible & eye_guard, studies_of_eyes),
             )
             colour_jobs, veto, state, decisions = pigment_review.assess(
                 colour_jobs, planes, lab, ids, original_ink, depth, roles, parts
@@ -664,7 +678,7 @@ def run(
         "seconds": round(time.perf_counter() - start, 2),
     }
     if auto_paint:
-        report["checkpoint"] = "studio-svg-8"
+        report["checkpoint"] = "studio-svg-9"
         report["paint"] = material_summary
         report["params"]["auto_paint"] = True
         if colour_only:

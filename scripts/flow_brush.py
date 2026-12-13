@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import curve_choice
 import cv2
 import numpy as np
 from flow_spline import cubics, smooth
@@ -29,7 +30,7 @@ def guide_axis(points):
     return pos, normal, cKDTree(pos)
 
 
-def curvefit(points, ncontrol, guide=None, margin=0.57):
+def curvefit(points, ncontrol, guide=None, margin=0.57, *, basis=None):
     p = points
     n = len(p)
     k = ncontrol
@@ -40,17 +41,8 @@ def curvefit(points, ncontrol, guide=None, margin=0.57):
     tangent = unit(gaussian_filter1d(p, min(3.5, n * 0.025), order=1, mode="wrap", axis=0))
     tight = unit(gaussian_filter1d(p, 1.0, order=1, mode="wrap", axis=0))
     normal = np.stack([tight[:, 1], -tight[:, 0]], 1)
-    travel = np.linalg.norm(p - np.roll(p, 1, axis=0), axis=1)
-    turn = np.linalg.norm(tangent - np.roll(tangent, 1, axis=0), axis=1)
-    # Arc length budgets most of the knots. Only broad turns get more.
-    dt = travel / travel.sum() + turn / max(1, turn.sum())
-    time = np.cumsum(dt) * k / dt.sum()
-    j = np.floor(time).astype(int)
-    t = time - j
-    basis = np.zeros((n, k), float)
-    basis[np.arange(n)[:, None], (j[:, None] + np.arange(-1, 3)) % k] = (
-        np.stack([(1 - t) ** 3, 4 - 6 * t * t + 3 * t**3, 1 + 3 * t + 3 * t * t - 3 * t**3, t**3], 1) / 6
-    )
+    if basis is None:
+        basis, _ = curve_choice.loop(points, k)[0]
     matrix = np.kron(basis, np.eye(2))
     d = np.roll(np.eye(k * 2), 2, 0) + np.roll(np.eye(k * 2), -2, 0) - 2 * np.eye(k * 2)
     system = (
@@ -97,7 +89,6 @@ def crosses(curves):
     ends = np.roll(starts, -1, axis=0)
     lo = np.minimum(starts, ends)
     hi = np.maximum(starts, ends)
-    len(starts)
     possible = (lo[:, None, 0] <= hi[None, :, 0]) & (lo[:, None, 1] <= hi[None, :, 1])
     i, j = np.where(np.triu(possible & possible.T, 2))
     if not len(i):
@@ -117,7 +108,7 @@ def curve_path(c):
     return "M" + point(c[0, 0]) + commands(c) + "Z"
 
 
-def _loop(mask, guide):
+def _loop(mask, guide, choices):
     """Minimise knot count and excess area while retaining every required sample."""
     if mask.sum() < 24:
         return None
@@ -146,6 +137,7 @@ def _loop(mask, guide):
             return None
         best = None
         gap = cv2.distanceTransform(np.uint8(~hit), cv2.DIST_L2, 5)
+        matrices = {}
         for margin in (0.60, 1.12, 1.70):
             previous = 0
             for spacing in (55, 35, 22, 14):
@@ -153,21 +145,32 @@ def _loop(mask, guide):
                 if k == previous:
                     continue
                 previous = k
-                c = curvefit(loop, k, guide, margin)
-                sample = render(
-                    document(shape, '<path d="' + curve_path(c - lo) + '" fill-rule="evenodd"/>')
-                )[:, :, 3]
-                if sample[hit].min() < 0.46 or crosses(c):
+                if k not in matrices:
+                    matrices[k] = curve_choice.loop(loop, k)
+                # A statistically good fit can still miss the point of a
+                # hair tip. Try the other layout at the same complexity
+                # before allocating another ring of controls.
+                for basis, choice in matrices[k]:
+                    c = curvefit(loop, k, guide, margin, basis=basis)
+                    sample = render(
+                        document(shape, '<path d="' + curve_path(c - lo) + '" fill-rule="evenodd"/>')
+                    )[:, :, 3]
+                    if sample[hit].min() < 0.46 or crosses(c):
+                        continue
+                    if gap[sample > 0.1].max(initial=0) > 5.5:
+                        continue
+                    score = k + 18 * (sample.sum() / hit.sum() - 1)
+                    if best is None or score < best[0]:
+                        best = (score, c, choice)
+                    break
+                else:
                     continue
-                if gap[sample > 0.1].max(initial=0) > 5.5:
-                    continue
-                score = k + 18 * (sample.sum() / hit.sum() - 1)
-                if best is None or score < best[0]:
-                    best = (score, c)
                 break
         if best is None:
             return None
         paths.append(curve_path(best[1]))
+        if best[2]:
+            choices.append(best[2])
     result = "".join(paths)
     if not result:
         return None
@@ -241,7 +244,7 @@ def trace(jobs, lab, ids, locks, tracks):
             item.info["flow_axis"] = axis
 
 
-def onrails(mask, guide, shared=False):
+def onrails(mask, guide, shared=False, *, choices=None):
     transpose = mask.shape[1] > mask.shape[0]
     m = mask.T if transpose else mask
     rows = np.flatnonzero(m.any(axis=1))
@@ -275,7 +278,8 @@ def onrails(mask, guide, shared=False):
     for knots in sorted({1, 2, 3, 4, 6, 9, 12, min(24, round(len(t) / 6))}):
         if knots > 1 + len(t) / 4:
             continue
-        fit = smooth(t, desired, knots, regularize=0.03)
+        breaks, choice = curve_choice.banks(t, desired, knots)
+        fit = smooth(t, desired, knots, regularize=0.03, breaks=breaks)
         residual = (pair - fit(t)) * [-1.0, 1.0]
         basis = BSpline.design_matrix(t, fit.t, 3).toarray()
         update = (
@@ -300,28 +304,35 @@ def onrails(mask, guide, shared=False):
             continue
         if (alpha.sum() / mask.sum()) > 1.45 and knots < (3 if shared else 5):
             continue
+        if choices is not None and choice:
+            choices.append(choice)
         return d, alpha
 
 
-def fit_mask(mask, axis, *, shared=False):
+def fit_mask(mask, axis, *, shared=False, choices=None):
     """Select a low-knot support with bounded bleed. The matte still owns every edit."""
     if not mask.any() or mask.sum() < 24:
         return None
     guide = guide_axis(axis)
-    loop = _loop(mask, guide)
-    rails = onrails(mask, guide, shared)
+    loops, banks = [], []
+    loop = _loop(mask, guide, loops)
+    rails = onrails(mask, guide, shared, choices=banks)
     # Tiny isolated flecks and short gaps can split a single pigment
     # response. A second pass fills *only* the carrier beneath the matte.
     if loop is None and rails is None:
         bridge = cv2.morphologyEx(np.uint8(mask), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
         if not np.array_equal(mask, bridge) and bridge.sum() < 1.3 * mask.sum():
-            loop = _loop(bridge, guide)
-            rails = onrails(bridge, guide, shared)
+            loops, banks = [], []
+            loop = _loop(bridge, guide, loops)
+            rails = onrails(bridge, guide, shared, choices=banks)
 
     def score(pair):
         return pair[0].count("C") + 15 * (pair[1].sum() / mask.sum() - 1)
 
-    return min((v for v in (loop, rails) if v is not None), key=score, default=None)
+    result = min((v for v in (loop, rails) if v is not None), key=score, default=None)
+    if result is not None and choices is not None:
+        choices.extend(loops if result is loop else banks)
+    return result
 
 
 def axis_in_crop(info, origin):
@@ -329,7 +340,7 @@ def axis_in_crop(info, origin):
     return None if pts is None else np.asarray(pts) - origin
 
 
-def follow_shadow(mask, axis, bank, depth):
+def follow_shadow(mask, axis, bank, depth, *, choices=None):
     """Link nearby brush fragments only along the same visible shadow boundary.
 
     The reconstructed support lies under the original matte. No linking
@@ -352,13 +363,13 @@ def follow_shadow(mask, axis, bank, depth):
     while indices:
         near = np.argwhere(cover)
         positions = cKDTree(near)
-        choices = []
+        links = []
         for i in indices:
             group = np.argwhere(ids == i)
             d, j = positions.query(group)
             k = int(d.argmin())
-            choices.append((d[k], i, group[k, ::-1], near[j[k], ::-1]))
-        distance, i, start, end = min(choices, key=lambda row: row[0])
+            links.append((d[k], i, group[k, ::-1], near[j[k], ::-1]))
+        distance, i, start, end = min(links, key=lambda row: row[0])
         if distance > min(18, max(12, 0.085 * span)):
             return None
         sample = np.linspace(start, end, max(9, round(distance * 2)))
@@ -379,7 +390,7 @@ def follow_shadow(mask, axis, bank, depth):
     body = cover > 0
     if body.sum() > 1.20 * mask.sum():
         return None
-    fit = fit_mask(body, axis)
+    fit = fit_mask(body, axis, choices=choices)
     if fit is None or fit[0].count("M") != 1:
         return None
     return fit

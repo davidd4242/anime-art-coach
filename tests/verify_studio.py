@@ -114,13 +114,19 @@ def verify_automatic(folder, report, ids, changed, parts, original):
     names = {p["id"]: p["part"] for p in parts["parts"]}
     kinds = ("spill", "spot", "skin", "transition", "gradient")
     isolated = params.get("colour_only", False)
-    targeted = report["checkpoint"] in ("studio-svg-5", "studio-svg-6", "studio-svg-7", "studio-svg-8")
+    targeted = report["checkpoint"] in (
+        "studio-svg-5",
+        "studio-svg-6",
+        "studio-svg-7",
+        "studio-svg-8",
+        "studio-svg-9",
+    )
     if targeted:
         from colour_field import ACTIONS
 
         kinds += (
             ACTIONS
-            if report["checkpoint"] == "studio-svg-8"
+            if report["checkpoint"] in ("studio-svg-8", "studio-svg-9")
             else ACTIONS[:7]
             if report["checkpoint"] in ("studio-svg-6", "studio-svg-7")
             else ACTIONS[:6]
@@ -146,7 +152,7 @@ def verify_automatic(folder, report, ids, changed, parts, original):
         if targeted
         else np.zeros_like(changed)
     )
-    if report["checkpoint"] == "studio-svg-8":
+    if report["checkpoint"] in ("studio-svg-8", "studio-svg-9"):
         # Native pigment tests can resolve a coarse lock or separator
         # label. Require unambiguous ownership below for each such mark.
         on_edge |= np.isin(
@@ -238,7 +244,12 @@ def verify_automatic(folder, report, ids, changed, parts, original):
                     assert rec["white_break_pixels"] >= 7
         elif rec["action"] == "hair_line":
             assert names[part] == "hair" and np.all(roles[sl][mask] == 4)
-            assert rec["red_support"] >= 0.54 and rec["carrier_rgb"][0] > rec["carrier_rgb"][1]
+            if "dye_support" in rec:
+                hi, lo, _ = rec["dye_channels"]
+                assert sorted(rec["dye_channels"]) == [0, 1, 2]
+                assert rec["dye_support"] >= 0.54 and rec["carrier_rgb"][hi] > rec["carrier_rgb"][lo]
+            else:
+                assert rec["red_support"] >= 0.54 and rec["carrier_rgb"][0] > rec["carrier_rgb"][1]
         elif rec["action"] in ("hair_split", "hair_underlay"):
             assert names[part] == "hair"
             if rec["action"] == "hair_split" and "median_ab_gap" in rec:
@@ -308,6 +319,22 @@ def verify_paint(folder, report, original, result, changed, ids):
         assert observed.shape == ids.shape and not observed[~used].any()
         assert (observed >= 128).sum() == summary[k]
     roles = png(folder / "form/hair_material_id.png")
+    if report["checkpoint"] == "studio-svg-9":
+        flags = png(d / "stroke_flags.png")
+        assert flags.shape == ids.shape and flags.dtype == np.uint8 and flags.max() < 8
+        # A saturated drawing on a pale base can be outside the flat
+        # palette, but still needs an original part and a write veto.
+        assert not flags[ids == 0].any() and not changed[flags != 0].any()
+        assert png(folder / "colour_protected.png")[flags != 0].all()
+        assert not np.any(flags[~used] & 4)
+        together = (png(d / "shadow.png") >= 128) & (light >= 128)
+        assert not np.any(((flags & 4) != 0) & ~together)
+        assert summary["stroke_pixels"] == {
+            "repeated_dots": int(np.count_nonzero(flags & 1)),
+            "parallel_accents": int(np.count_nonzero(flags & 2)),
+            "shaded_light": int(np.count_nonzero(flags & 4)),
+            "all_light_and_shade": int(together.sum()),
+        }
     assert not np.any(light[roles == 4])
     assert ((light >= 128) & (roles == 1)).sum() == summary["light_on_pale_hair"]
     reference = read("preflight")
@@ -335,7 +362,6 @@ def verify_paint(folder, report, original, result, changed, ids):
         restore = png(d / "original_marks.png")
         np.testing.assert_array_equal(restore[..., 3], changed.astype(np.uint8) * 255)
         np.testing.assert_array_equal(restore[changed, :3], original[changed, :3])
-    folder / "original_layers"
     plate = png(d / "base.png").astype(np.float32) * png(d / "multiply.png") / 255.0
     for path in (d / "light_paint.png", d / "edge_paint.png", d / "ink.png"):
         p = png(path)
@@ -377,7 +403,7 @@ def verify(source, folder):
         verify_form(folder, report, ids, changed)
     if report["params"].get("auto_paint"):
         verify_automatic(folder, report, ids, changed, parts, original)
-    if report.get("checkpoint") in ("studio-svg-6", "studio-svg-7", "studio-svg-8"):
+    if report.get("checkpoint") in ("studio-svg-6", "studio-svg-7", "studio-svg-8", "studio-svg-9"):
         verify_paint(folder, report, original, result, changed, ids)
     depth = png(folder / "original_layers/layer_depth.png")
     assert depth.dtype == np.uint16 and depth.shape == changed.shape
@@ -416,8 +442,18 @@ def verify(source, folder):
         assert not (target & ~allowed).any() and not ((mask != 0) & ~target).any()
         svg = (path / "repair.svg").read_text(encoding="utf-8")
         assert "<path" in svg and "<image" not in svg
+        for fit in patch.get("curve_choices", []):
+            assert fit["kind"] in ("banks", "loop")
+            assert fit["model"] in ("single", "turn", "even") and fit["samples"] >= fit["segments"] > 0
+            if fit["model"] != "single":
+                assert all(np.isfinite(fit[k]) and fit[k] >= 0 for k in ("even_p95", "turn_p95"))
+                if not fit.get("fallback"):
+                    chosen = fit[fit["model"] + "_p95"]
+                    assert chosen <= min(fit["even_p95"], fit["turn_p95"]) + 0.0251
+            if "maximum_error" in fit:
+                assert 0 <= fit["fit_p95"] <= 0.43 and fit["fit_p95"] <= fit["maximum_error"] <= 0.93
         brush = render(svg)
-        if report.get("checkpoint") in ("studio-svg-7", "studio-svg-8") or "vector" in patch:
+        if report.get("checkpoint") in ("studio-svg-7", "studio-svg-8", "studio-svg-9") or "vector" in patch:
             paths = re.findall(r' d="([^"]+)"', svg)
             assert paths and all("C" in d and not re.search("[LlHhVv]", d) for d in paths)
             assert not np.any((mask > 0) & (brush[..., 3] == 0))

@@ -179,8 +179,9 @@ def _field(mask, colours, origin, *, geometry=None):
             target = np.pad(part, pad)
             anchor = np.array([x - pad, y - pad])
             axis = geometry["axis"]
+            choices = []
             fitted = flow_brush.fit_mask(
-                target, None if axis is None else axis - anchor, shared=geometry["inset"]
+                target, None if axis is None else axis - anchor, shared=geometry["inset"], choices=choices
             )
             if fitted is not None:
                 path, alpha = fitted
@@ -205,6 +206,7 @@ def _field(mask, colours, origin, *, geometry=None):
                     islands.append(_island(support, coat, (l + x - pad, t + y - pad), i, path))
                     geometry["pixels"] += int(part.sum())
                     geometry["islands"] += 1
+                    geometry["choices"].extend(choices)
                     continue
         islands.append(_island(part, colours[sl], placed, i))
     return "".join(islands)
@@ -243,7 +245,8 @@ def _longitudinal(patch, selection, chosen, local):
     axis = flow_brush.axis_in_crop(selection.info, (selection.box[0] - l, selection.box[1] - t))
     if axis is None or np.count_nonzero(chosen) < 80:
         return None
-    band = flow_brush.onrails(chosen, flow_brush.guide_axis(axis), shared=True)
+    choices = []
+    band = flow_brush.onrails(chosen, flow_brush.guide_axis(axis), shared=True, choices=choices)
     if band is None:
         return None
     path, _ = band
@@ -319,6 +322,7 @@ def _longitudinal(patch, selection, chosen, local):
             flow_fitted=True,
             flow_pixels=int(chosen.sum()),
             profile_stops=len(samples),
+            curve_choices=choices,
             profile_mean_residual=round(float(error.mean()), 3),
         ),
     )
@@ -330,7 +334,8 @@ def _shadow(patch, selection, chosen, local):
     if axis is None:
         return None
     bank = (patch.parts == selection.part_id) & (patch.ink < 0.18)
-    fit = flow_brush.follow_shadow(chosen, axis, bank, patch.depth)
+    choices = []
+    fit = flow_brush.follow_shadow(chosen, axis, bank, patch.depth, choices=choices)
     if fit is None:
         return None
     path, alpha = fit
@@ -361,6 +366,7 @@ def _shadow(patch, selection, chosen, local):
             flow_fitted=True,
             flow_pixels=int(chosen.sum()),
             joined_shadow=True,
+            curve_choices=choices,
             vector_colour_error=error,
         ),
     )
@@ -386,6 +392,7 @@ def paint(patch, selection, local):
         "axis": flow_brush.axis_in_crop(selection.info, selection.box[:2]),
         "pixels": 0,
         "islands": 0,
+        "choices": [],
         "inset": selection.action in ("taper_dye", "inner_lock"),
     }
     if selection.action == "foreign_pigment" and np.array_equal(use, selection.mask()):
@@ -403,7 +410,7 @@ def paint(patch, selection, local):
         svg = document(chosen.shape, _field(use, selection.rgb, (x, y)))
         brush = render(svg)
         error = int(np.max(np.abs(np.rint(brush[y:b, x:r, :3][use] * 255) - selection.rgb[use])))
-        geometry.update(pixels=0, islands=0)
+        geometry.update(pixels=0, islands=0, choices=[])
     if error > 3 or not (brush[..., 3][chosen] > 0).all():
         raise Skip("curve lost pigment or coverage on a narrow feature")
     return (
@@ -417,5 +424,6 @@ def paint(patch, selection, local):
             bleed_px=bleed,
             flow_fitted=bool(geometry["islands"]),
             flow_pixels=geometry["pixels"],
+            curve_choices=geometry["choices"],
         ),
     )

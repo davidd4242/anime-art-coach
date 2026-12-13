@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import cv2
 import hair_material as hm
 import numpy as np
+import stroke_context as marks
 from colorfix import from_lab, to_lab
 from colour_field import ease
 
@@ -36,6 +37,7 @@ class Study:
     edge: np.ndarray
     palette: list
     cheek: np.ndarray | None = None
+    strokes: np.ndarray | None = None
 
 
 def _compact(v, size):
@@ -145,15 +147,15 @@ def _units(ids, parts, ok, lab, roles, ink):
             region = m & (l > 33) & (a > -10) & (a < 43) & (abs(bb) < 39)
             yield sl, part, "skin", region, candidate & region
             continue
-        # Quantify the red mass before allowing a thin reflection to split it.
+        # Quantify the supported dye before a thin reflection can split it.
         role = roles[sl]
-        red = (role == hm.DYE) & good
-        broad = np.count_nonzero(red) > max(64, m.sum() * 0.02)
+        ground = (role == hm.DYE) & good
+        broad = np.count_nonzero(ground) > max(64, m.sum() * 0.02)
         if broad:
             k = max(3, round(min(ids.shape) * 0.008))
-            mass = surface_mean(red.astype(np.float32), good, k)
+            mass = surface_mean(ground.astype(np.float32), good, k)
             dyed = m & ((role == hm.DYE) | (role == hm.GROUP) | ((mass > 0.43) & (role != hm.PALE)))
-            yield sl, part, "dyed", dyed, red
+            yield sl, part, "dyed", dyed, ground
             m = m & ~dyed
             good = good & m
         if good.sum() < 64:
@@ -430,9 +432,35 @@ def read(lab, ids, parts, opaque, ink, roles, screen=None, *, face_windows=None)
     shade = np.zeros(ids.shape, np.uint8)
     light = np.zeros_like(shade)
     edge = np.zeros_like(shade)
+    strokes = np.zeros_like(shade)
     palette = []
     pigment = np.zeros_like(lab, np.float32)
+    # Read the design before colour-based segmentation. A blue print on
+    # skin can be outside the skin palette, or it can be mistaken for ink.
+    # Neither should disconnect a sequence with a common material owner.
+    for part in parts:
+        if part["part"] not in (
+            *HAIR,
+            "leg",
+            "arm",
+            "neck",
+            "frill",
+            "sleeve",
+            "ribbon",
+            "top",
+            "skirt",
+            "dress",
+        ):
+            continue
+        x, y, r, b = part["box"]
+        sl = np.s_[y:b, x:r]
+        area = (ids[sl] == part["id"]) & opaque[sl]
+        if area.sum() < 128:
+            continue
+        strokes[sl] |= marks.patterns(lab[sl], area, area, min(ids.shape))
+    strokes[roles == hm.GROUP] = 0
     for sl, part, kind, m, good in _surfaces(lab, ids, parts, opaque, ink, roles):
+        good = good & (strokes[sl] == 0)
         if good.sum() < 64:
             continue
         z = lab[sl]
@@ -491,6 +519,17 @@ def read(lab, ids, parts, opaque, ink, roles, screen=None, *, face_windows=None)
                 )
                 reflected = np.where(near, reflected * ease((ridge - 0.45) / 1.7), reflected)
             h = (0.60 * reflected + 0.40 * h) * good
+        if kind != "outlined_fill":
+            short = min(ids.shape)
+            clear = m & (ink[sl] < 0.10) & ~cheek[sl]
+            # Keep the colour of a repeated inlay separate from illumination.
+            protected_pattern = (strokes[sl] != 0) & m
+            h[protected_pattern] = 0
+            if kind != "dyed" and (s > 0.53).any():
+                lit = marks.raised_light(z, clear & ~protected_pattern, s, h, short)
+                h[lit] = np.maximum(h[lit], 0.78)
+                s[lit] = np.maximum(s[lit], 0.54)
+                strokes[sl][lit] |= marks.SHADED_LIGHT
         # Exclude only ink that actually obscures the underlying colour.
         s *= ease((0.6 - ink[sl]) / 0.45)
         h *= ease((0.52 - ink[sl]) / 0.42)
@@ -515,7 +554,7 @@ def read(lab, ids, parts, opaque, ink, roles, screen=None, *, face_windows=None)
                 "mid_lab": v.astype(float).round(3).tolist(),
             }
         )
-    return Study(pigment, region, shade, light, edge, palette, cheek)
+    return Study(pigment, region, shade, light, edge, palette, cheek, strokes)
 
 
 def _over(ground, target):
@@ -552,18 +591,29 @@ def _soft_dye(study, part, sl, colour, scale):
     if "white" not in samples or "dyed" not in samples:
         return
     white, dye = samples["white"], samples["dyed"]
-    if dye["lab"][1] - white["lab"][1] < 22:
+    pale = np.float32(white["lab"][1:])
+    direction = np.float32(dye["lab"][1:]) - pale
+    length = float(np.linalg.norm(direction))
+    if length < 22:
         return
+    direction /= length
     ids = study.regions[sl]
     area = (ids == white["id"]) | (ids == dye["id"])
     lab = to_lab(colour)
-    a = lab[..., 1]
+    # Measure distance along this hair's two actual pigments in Lab. An
+    # accent in another hue must not be swept into their transition.
+    delta = lab[..., 1:] - pale
+    axis = np.einsum("ijk,k->ij", delta, direction)
+    across = np.abs(delta[..., 0] * direction[1] - delta[..., 1] * direction[0])
     lightness = lab[..., 0]
     # Only interpolate over a sustained colour change, away from the
     # facing side of a separate white lock and from individual glints.
-    mass = surface_mean(np.float32((a > 24) & area), area, max(4, round(0.012 * scale)))
-    blend = area & (mass > 0.26) & (np.abs(lab[..., 2]) < 29) & (a > 6) & (lightness > 42)
-    strength = np.clip((a - white["lab"][1]) / (dye["lab"][1] - white["lab"][1]), 0.0, 1.0)
+    chromatic = area & (axis > 0.46 * length) & (across < 18)
+    mass = surface_mean(np.float32(chromatic), area, max(4, round(0.012 * scale)))
+    blend = area & (mass > 0.26) & (across < 18) & (axis > 4) & (lightness > 42)
+    if study.strokes is not None:
+        blend &= study.strokes[sl] == 0
+    strength = np.clip(axis / length, 0.0, 1.0)
     avg = surface_mean(strength, area & (study.light[sl] < 50), max(2, round(0.002 * scale)))
     weight = (strength * 0.7 + avg * 0.3)[blend, None]
     light = np.float32(white["rgb"]) / 255.0
@@ -571,7 +621,7 @@ def _soft_dye(study, part, sl, colour, scale):
     target = light + weight * (dyed - light)
     previous = study.pigment[sl][blend]
     # Strongly coloured shade still retains its coherent dyed pigment.
-    mix = ease((a[blend] - 6) / 12) * ease((mass[blend] - 0.26) / 0.30)
+    mix = ease((axis[blend] - 4) / 12) * ease((mass[blend] - 0.26) / 0.30)
     study.pigment[sl][blend] = previous + (target - previous) * mix[:, None]
 
 
@@ -719,6 +769,8 @@ def export(folder, stack, study, parts, state, conflicts, roles, preview, origin
     # A reviewed anomaly may overlap a genuine stroke. An accepted isolated
     # white streak on a dyed band, however, is not supporting evidence for a glint.
     study.light[conflicts] = 0
+    flags = study.strokes if study.strokes is not None else np.zeros_like(state)
+    Image.fromarray(flags).save(folder / "stroke_flags.png")
     # The cleaned colours already came from the source-only SVG plan. Their
     # pre-repair values are a reversible plate above ink, not base pigment.
     if changed is not None:
@@ -755,6 +807,12 @@ def export(folder, stack, study, parts, state, conflicts, roles, preview, origin
         "shadow_pixels": int((study.shade >= 128).sum()),
         "highlight_pixels": int((study.light >= 128).sum()),
         "light_on_pale_hair": int(((study.light >= 128) & (roles == hm.PALE)).sum()),
+        "stroke_pixels": {
+            "repeated_dots": int(np.count_nonzero(flags & marks.DOT)),
+            "parallel_accents": int(np.count_nonzero(flags & marks.ACCENT)),
+            "shaded_light": int(np.count_nonzero(flags & marks.SHADED_LIGHT)),
+            "all_light_and_shade": int(np.sum((study.shade >= 128) & (study.light >= 128))),
+        },
         "warm_edge_pixels": int((study.edge >= 128).sum()),
         "decision_pixels": {
             name: int((state == k).sum()) for k, name in enumerate(("repair", "keep", "review"), 1)

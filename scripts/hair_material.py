@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 
 import cv2
+import dye_family
 import numpy as np
 from figure_parts import PART
 from scipy.spatial import cKDTree
@@ -94,26 +95,37 @@ def _bodies(light, scale, dark):
     return substantial[cc]
 
 
-def _grouped(rgb, hair, body, dye, scale):
+def _grouped(rgb, hair, body, dye, scale, family=None):
     """Several short marks aligned across the same patch of dyed pigment."""
-    r, g, _ = (rgb * 255).transpose(2, 0, 1)
-    # Estimate a short dab at 0.1% of the short dimension. When
-    # its footprint is under two pixels, averaging with the red ground
-    # can hide most of a 30-code-value green-channel excursion. Compensate
-    # at most half of that loss. All spatial and group tests still apply.
+    # A dab on a saturated ground raises the weakest channel. Partial
+    # coverage reduces this excursion below two samples per dab.
+    family = family or dye_family.measure(rgb, hair)
+    if family is None:
+        return np.zeros_like(hair)
+    high, low, middle = family.axes(rgb * (255 / family.exposure))
     coverage = np.clip(scale * 0.001 / 2.0, 0.5, 1.0)
-    allowance = round(30.0 * (1.0 - coverage))
-    ridge = hair & ~body & (r > 226) & (g > 148 - allowance) & (r - g < 105 + allowance)
+    colour_span = family.high - family.low
+    contrast = np.clip(colour_span * 0.23, 20, 36)
+    ridge = hair & ~body & (high > family.high - 12) & (low > family.low + contrast * coverage)
+    ridge &= (high - low < colour_span * 1.15 - contrast * coverage) & family.near(high, low, middle)
     n, cc, s, centers = cv2.connectedComponentsWithStats(np.uint8(ridge))
+    # Threshold crossings on a gradual dye change can break into several
+    # nearly parallel fragments. At least one peer must have a bright core.
+    cores = np.zeros(n, bool)
+    # At small sizes each dab consumes some of the pixels used to
+    # establish the underlying colour. It still needs two independent
+    # neighbours across the flow, even at the coarsest scale.
+    small = np.clip((1250 - scale) / 500, 0.0, 1.0)
     slender = []
+    tiny = np.zeros(n, bool)
     for i in range(1, n):
         x, y, w, h, a = map(int, s[i])
         span = max(w, h)
         if (
-            span < max(3, 0.0028 * scale)
+            span < max(2, round(0.0028 * scale))
             or span > 0.019 * scale
             or a > max(2, 0.0024 * scale) * span
-            or a < 4
+            or a < max(2, round(4 - 2 * small))
         ):
             continue
         at = cc[y : y + h, x : x + w] == i
@@ -121,10 +133,26 @@ def _grouped(rgb, hair, body, dye, scale):
         variance, axis = np.linalg.eigh(np.cov([xx, yy]))
         if variance[-1] < 6.0 * variance[0]:
             continue
+        # A two-sample fragment may complete an observed band but cannot
+        # seed it. Test the cross-section first: a white lock's boundary
+        # has a brighter side, not a narrow peak between two dark sides.
+        tiny[i] = a < 3
+        if a <= 3:
+            dx, dy = np.rint(axis[:, 0]).astype(int)
+            py, px = y + yy, x + xx
+            if min(x, y) < 1 or x + w >= hair.shape[1] or y + h >= hair.shape[0]:
+                continue
+            left = low[py - dy, px - dx]
+            right = low[py + dy, px + dx]
+            if np.max(low[py, px] - np.maximum(left, right)) < 7:
+                continue
         margin = max(3, round(0.0035 * scale))
         sl = np.s_[max(0, y - margin) : y + h + margin, max(0, x - margin) : x + w + margin]
-        if np.mean(dye[sl]) < 0.5:
+        if np.mean(dye[sl]) < 0.5 - 0.10 * small:
             continue
+        cores[i] = (
+            np.percentile(low[y : y + h, x : x + w][at], 80) > family.low + colour_span * 0.38 * coverage
+        )
         slender.append((i, axis[:, -1]))
     cluster = []
     links = np.zeros(n, int)
@@ -148,21 +176,29 @@ def _grouped(rgb, hair, body, dye, scale):
         links[i] += 1
         links[j] += 1
         cluster.append((i, j))
-    groups = links > 1
+    supported = cores.copy()
     for i, j in cluster:
-        if max(links[i], links[j]) >= 2:
+        supported[i] |= cores[j]
+        supported[j] |= cores[i]
+    hubs = (links > 1) & supported & ~tiny
+    groups = hubs.copy()
+    for i, j in cluster:
+        if hubs[i] or hubs[j]:
             groups[i] = groups[j] = True
     return groups[cc]
 
 
-def analyse(rgb, lab, hair):
+def analyse(rgb, lab, hair, *, family=None):
     scale = min(hair.shape)
     L, A, B = lab.transpose(2, 0, 1)
-    low = (L > 69) & (A < 23) & (abs(B) < 22) & (B < 13) & hair
-    body = _bodies(low, scale, hair & (L < 46))
-    r, g, b = (rgb * 255.0).transpose(2, 0, 1)
-    dye = (r - g > 85) & (r - b > 45) & (r > 149) & hair
-    reflections = _grouped(rgb, hair, body, dye, scale)
+    family = family or dye_family.measure(rgb, hair)
+    exposure = family.exposure if family else 1.0
+    dye = hair & family.mass(rgb * (255 / exposure)) if family else np.zeros_like(hair)
+    light = 85 * exposure**0.75 - 16
+    chroma = exposure**0.85
+    low = (L > light) & (abs(A) < 23 * chroma) & (abs(B) < 22 * chroma) & (B < 13 * chroma) & hair & ~dye
+    body = _bodies(low, scale, hair & (L < 46 * exposure**0.8))
+    reflections = _grouped(rgb, hair, body, dye, scale, family)
     roles = np.zeros(hair.shape, np.uint8)
     roles[dye] = DYE
     roles[body] = PALE

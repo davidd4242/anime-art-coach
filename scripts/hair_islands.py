@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import cv2
+import dye_family
 import hair_material
 import numpy as np
 from colorfix import to_lab
@@ -303,18 +304,19 @@ def forks(fields, rgb, lab, ids, names, opacity, allowed, grid):
                 )
 
 
-def _thin_peaks(rgb, interior, body, unit):
-    """Detect weak light lines only when supported by two broad, similar red banks."""
-    r, g, _b = rgb.transpose(2, 0, 1)
-    ok = interior & (body > 0.90) & (r > 208) & (g > 99)
+def _thin_peaks(peak, floor, interior, body, unit, family):
+    """Detect weak light lines only when supported by two broad banks of one pigment."""
+    ok = interior & (body > 0.90) & (peak > family.high - 30) & (floor > family.low - 20)
     k = max(2, round(unit * 0.0019))
     y, x = np.where(ok)
     l = np.maximum(0, x - k)
-    u = np.minimum(g.shape[1] - 1, x + k)
-    good = (g[y, x] - np.maximum(g[y, l], g[y, u]) > 8) & (abs(g[y, l] - g[y, u]) < 16)
-    good &= (r[y, l] - g[y, l] > 77) & (r[y, u] - g[y, u] > 77)
+    u = np.minimum(floor.shape[1] - 1, x + k)
+    good = (floor[y, x] - np.maximum(floor[y, l], floor[y, u]) > 8) & (abs(floor[y, l] - floor[y, u]) < 16)
+    good &= (peak[y, l] - floor[y, l] > family.contrast * 0.92) & (
+        peak[y, u] - floor[y, u] > family.contrast * 0.92
+    )
     for step in range(-k, k + 1):
-        good &= interior[y, np.clip(x + step, 0, g.shape[1] - 1)]
+        good &= interior[y, np.clip(x + step, 0, floor.shape[1] - 1)]
     raw = np.zeros_like(interior)
     raw[y[good], x[good]] = True
     n, cc, s, _ = cv2.connectedComponentsWithStats(
@@ -333,27 +335,33 @@ def _thin_peaks(rgb, interior, body, unit):
     return hit
 
 
-def red_lines(fields, rgb, ids, names, alpha, allowed, grid, roles):
+def dye_lines(fields, rgb, ids, names, alpha, allowed, grid, roles, *, family=None):
     """Examine the colour mass around a streak before deciding if it is a highlight."""
     unit = min(ids.shape)
-    colour = rgb * 255.0
-    r, g, b = colour.transpose(2, 0, 1)
     k = max(2, round(unit * 0.018))
 
     def area(m):
         return cv2.boxFilter(np.float32(m), -1, (2 * k + 1,) * 2, normalize=False)
 
     hair = np.isin(ids, [i for i, t in names.items() if t == "hair"]) & (alpha > 190)
-    saturated = (r - g > 85) & (r - b > 45) & (r > 149) & hair
+    family = family or dye_family.measure(rgb, hair)
+    if not family:
+        return
+    colour = rgb * (255.0 / family.exposure)
+    high, low, mid = family.axes(colour)
+    saturated = family.mass(colour) & hair
+    span = family.high - family.low
     if not saturated.any():
         return
     density = area(saturated) / np.maximum(50, area(hair))
     fixed = (roles == hair_material.PALE) | (roles == hair_material.GROUP)
     guard = cv2.dilate(np.uint8(fixed), np.ones((3, 3), np.uint8)) > 0
-    light = (density > 0.54) & hair & (r > 227) & (g > 145) & (r - g < 108) & ~guard
+    light = (density > 0.54) & hair & (high > family.high - 11) & ~guard
+    light &= (low > family.low + 0.22 * span) & (high - low < 0.91 * span)
+    light &= family.near(high, low, mid)
     inside = cv2.erode(np.uint8(hair), np.ones((3, 3), np.uint8)) > 0
     n, components, stats, _ = cv2.connectedComponentsWithStats(np.uint8(light & inside))
-    hit = _thin_peaks(colour, inside & ~guard, density, unit) & ~guard
+    hit = _thin_peaks(high, low, inside & ~guard, density, unit, family) & ~guard
     for i in range(1, n):
         x, y, w, h, size = map(int, stats[i])
         if h < max(5, 0.0042 * unit) or h > unit * 0.11 or size < max(5, 0.000002 * unit**2):
@@ -362,36 +370,43 @@ def red_lines(fields, rgb, ids, names, alpha, allowed, grid, roles):
         m = components[sl] == i
         yy, xx = np.where(m)
         eig = np.linalg.eigvalsh(np.cov([yy, xx]))
-        if eig[1] < eig[0] * 8 or size / h > unit * 0.006 or np.percentile(g[sl][m], 90) < 154:
+        if (
+            eig[1] < eig[0] * 8
+            or size / h > unit * 0.006
+            or np.percentile(low[sl][m], 90) < family.low + 0.29 * span
+        ):
             continue
-        # The local flanks and a wider neighbourhood must both be red.
+        # The local flanks and a wider neighbourhood must share a dominant pigment.
         # This keeps real light banks and the white fields between dyed bangs.
         _, around = _pad(stats[i], round(0.038 * unit))
         if saturated[around][hair[around]].mean() < 0.77 or np.percentile(density[sl][m], 72) < 0.82:
             continue
-        if np.percentile(g[sl][m], 97) < 182 and (np.ptp(yy) > unit * 0.05 or np.ptp(xx) > 0.7 * np.ptp(yy)):
+        if np.percentile(low[sl][m], 97) < family.low + 0.53 * span and (
+            np.ptp(yy) > unit * 0.05 or np.ptp(xx) > 0.7 * np.ptp(yy)
+        ):
             continue
         # A short line at a crossing needs more pigment support than a sustained filament.
         if h < 0.023 * unit and np.mean(saturated[around][hair[around]]) < 0.90:
             continue
         hit[sl] |= m
-    radius = max(2, round(unit * 0.0015))
+    radius = max(1, round(unit * 0.00135))
     kernel = np.ones((3 * radius + 2, 2 * radius + 1), np.uint8)
     count, regions, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(np.uint8(hit), kernel))
     for i in range(1, count):
         offset, sl = _pad(stats[i], max(10, round(unit * 0.017)))
         area_mask = regions[sl] == i
         z = colour[sl]
-        rr, gg, bb = z.transpose(2, 0, 1)
+        peak, trough, middle = family.axes(z)
         part_ids = ids[sl]
         for part in np.unique(part_ids[area_mask & hit[sl]]):
             if names.get(part) != "hair":
                 continue
             visible = (part_ids == part) & (alpha[sl] > 220)
-            valid = visible & (rr > 220) & (rr - gg > 90) & (gg < 154) & ~light[sl] & (gg > 77)
-            stable = valid & (rr > 225)
+            valid = visible & saturated[sl] & (peak - trough > 0.75 * span) & ~light[sl]
+            valid &= (trough < family.low + 0.29 * span) & (trough > family.low - 0.35 * span)
+            stable = valid & (peak > family.high - 13)
             # A proximity window may include several separate hair fragments.
-            # Recalculate red support on the actual local connected surface.
+            # Recalculate dye support on the actual local connected surface.
             _, island = cv2.connectedComponents(np.uint8(visible))
             linked = np.unique(island[area_mask & hit[sl] & visible])
             if not len(linked):
@@ -400,32 +415,44 @@ def red_lines(fields, rgb, ids, names, alpha, allowed, grid, roles):
             stable &= visible
             if stable.sum() < 15 or np.mean(saturated[sl][visible]) < 0.55:
                 continue
-            film = area_mask & visible & ~guard[sl] & (rr > 189) & (gg >= 73) & (bb >= 78)
+            film = area_mask & visible & ~guard[sl] & (peak > family.high - 49)
+            film &= (trough >= family.low - 0.39 * span) & family.near(peak, trough, middle)
             # No transfer across a transparent fork. A dark outline is a
             # boundary, not a colour sample.
-            donors = visible & (rr > 225) & (gg > 84) & (bb > 95) & (rr - bb > 32) & ~film & ~light[sl]
+            donors = visible & (peak > family.high - 13) & (trough > family.low - 0.30 * span)
+            donors &= (peak - trough > 0.35 * span) & family.near(peak, trough, middle) & ~film & ~light[sl]
             if donors.sum() < 10:
                 continue
             replacement = interpolate(z, film, donors, 108)
             solved = np.any(replacement != z, axis=2)
             floor = np.percentile(z[stable], 35, axis=0) - 4.0
             replacement = np.maximum(replacement, floor)
-            opacity = ease((gg - replacement[:, :, 1] - 0.3) / 5.0)
+            # Interpolate in the original colour space, never in a recoloured image.
+            lift = trough - replacement[..., family.order[1]]
+            opacity = ease((lift - 0.3) / 5.0)
             # A sharp white dab leaves a one-pixel dark fringe on both banks.
             # Recover these pixels only if the local pigment can support the colour.
             hot = hit[sl] & film
-            penumbra = cv2.dilate(np.uint8(hot), np.ones((5, 5), np.uint8)) > 0
-            narrow = penumbra & (rr > 221) & (replacement[:, :, 1] - gg < 34) & (rr - gg > 82) & (area_mask)
+            flank = 2 * max(1, round(unit * 0.00094)) + 1
+            penumbra = cv2.dilate(np.uint8(hot), np.ones((flank, flank), np.uint8)) > 0
+            narrow = (
+                penumbra
+                & (peak > family.high - 17)
+                & (lift > -34)
+                & (peak - trough > 0.69 * span)
+                & area_mask
+            )
             opacity[narrow] = 1.0
             opacity[~solved] = 0.0
             taper = cv2.distanceTransform(np.uint8(area_mask), cv2.DIST_L2, 5) / max(2.0, radius * 1.3)
             opacity *= ease(taper) * film * allowed[sl]
-            opacity[~inside[sl]] *= ease((gg[~inside[sl]] - 157) / 30)
+            opacity[~inside[sl]] *= ease((trough[~inside[sl]] - family.low - 0.32 * span) / 30)
             opacity[opacity <= 0.04] = 0
             meta = {
-                "purpose": "isolated line on a broad red hair field",
-                "carrier_rgb": np.rint(np.median(z[stable], axis=0)).astype(int).tolist(),
-                "red_support": round(float(np.mean(density[sl][area_mask & hit[sl]])), 3),
+                "purpose": "isolated line surrounded by a single dye family",
+                "carrier_rgb": np.rint(np.median(z[stable], axis=0) * family.exposure).astype(int).tolist(),
+                "dye_channels": list(family.order),
+                "dye_support": round(float(np.mean(density[sl][area_mask & hit[sl]])), 3),
                 "surface_support": round(float(np.mean(saturated[sl][visible])), 3),
             }
             patches(
@@ -436,11 +463,15 @@ def red_lines(fields, rgb, ids, names, alpha, allowed, grid, roles):
                 grid,
                 offset,
                 rgb[sl],
-                np.float32(replacement / 255),
+                np.float32(replacement * (family.exposure / 255)),
                 opacity,
                 meta,
                 direct=True,
             )
+
+
+# Kept for code using the original single-colour entry point.
+red_lines = dye_lines
 
 
 def pale(fields, rgb, lab, ids, parts, names, locks, tracks, links, edges, ink, opaque, allowed, pose, grid):
@@ -521,6 +552,26 @@ def pale(fields, rgb, lab, ids, parts, names, locks, tracks, links, edges, ink, 
             continue
         if (tone[sl][core] > 53).mean() > 0.41:
             continue
+        # At low resolution a crossing at one end may touch the same
+        # connected colour island. Retain that end, and use only a large
+        # coherent interior on the proven continuous tracks.
+        clipped = False
+        disputed = edges[sl] | cross[sl] | ~own
+        if (
+            skew
+            and short * 0.0015 < 2
+            and cross[sl][core].any()
+            and np.mean(neutral[band]) > 0.83
+            and (disputed & core).sum() <= 0.25 * a
+        ):
+            inner = core & ~disputed
+            _, fragments, sizes, _ = cv2.connectedComponentsWithStats(np.uint8(inner))
+            k = int(np.argmax(sizes[1:, 4])) + 1
+            if sizes[k, 4] < 0.95 * inner.sum():
+                continue
+            core = fragments == k
+            d = cv2.distanceTransform(np.uint8(~core), cv2.DIST_L2, 5)
+            clipped = True
         if (core & own).sum() < a * 0.54 or not ok[core].all() or cross[sl][core].any():
             continue
         if (core & (segment[sl] != 0) & ~own).sum() > max(4, a * 0.055):
@@ -560,6 +611,8 @@ def pale(fields, rgb, lab, ids, parts, names, locks, tracks, links, edges, ink, 
                 / max(2.5, 0.0034 * short)
             )
         safe = ok & ~cross[sl] & ~edges[sl] & (own | (segment[sl] == 0))
+        if clipped:
+            safe &= own
         if safe[core].mean() < 0.89:
             continue
         receptive = (d <= 4) & safe
@@ -598,6 +651,7 @@ def pale(fields, rgb, lab, ids, parts, names, locks, tracks, links, edges, ink, 
             strength,
             {
                 "purpose": "foreign warm island",
+                "trimmed_crossing": clipped,
                 "lock": label,
                 "support_tracks": sorted(map(int, friends)),
                 "reference_lab": reference.astype(float).round(3).tolist(),
@@ -606,9 +660,9 @@ def pale(fields, rgb, lab, ids, parts, names, locks, tracks, links, edges, ink, 
         )
 
 
-def tips(fields, rgb, lab, ids, names, locks, tracks, edges, opaque, allowed, grid, roles):
+def tips(fields, rgb, lab, ids, names, locks, tracks, edges, opaque, allowed, grid, roles, *, family=None):
     """Find the same fault continuing onto the paler end of a previously dyed lock."""
-    light, red, yellow = lab.transpose(2, 0, 1)
+    light = lab[..., 0]
     unit = min(ids.shape)
     carrier = set()
     reserved = np.zeros_like(opaque)
@@ -624,11 +678,19 @@ def tips(fields, rgb, lab, ids, names, locks, tracks, edges, opaque, allowed, gr
         )
     if not carrier:
         return
+    hair = opaque & np.isin(ids, [p for p, t in names.items() if t == "hair"])
+    family = family or dye_family.measure(rgb, hair)
+    if family is None:
+        return
+    hi, lo, other = family.axes(rgb)
+    saturation = (hi - lo) * (255 / family.exposure)
+    span = family.high - family.low
+    same = family.near(hi * 255, lo * 255, other * 255)
     keyed = {row["id"]: row for row in tracks if row["id"] in carrier and not row.get("interlaced")}
     mask = (
-        (light > 81)
-        & (red < 21)
-        & (yellow < 13)
+        (light > 97 * family.exposure**0.75 - 16)
+        & (np.ptp(rgb, axis=2) < span * 0.40 * family.exposure / 255)
+        & same
         & opaque
         & ~np.isin(roles, [hair_material.PALE, hair_material.GROUP])
     )
@@ -650,7 +712,7 @@ def tips(fields, rgb, lab, ids, names, locks, tracks, edges, opaque, allowed, gr
         owned = (locks[sl] == k) & (ids[sl] == part) & opaque[sl]
         if np.mean(owned[core]) < 0.90:
             continue
-        support = float(np.mean(red[sl][owned] > 26))
+        support = float(np.mean((saturation[sl][owned] > 0.52 * span) & same[sl][owned]))
         if support < 0.85:
             continue
         yy, xx = np.where(core)
@@ -663,7 +725,7 @@ def tips(fields, rgb, lab, ids, names, locks, tracks, edges, opaque, allowed, gr
         agreement = float(abs(axis @ vec[:, -1]) / max(1e-5, np.linalg.norm(axis)))
         if agreement < 0.937:
             continue
-        luma = light[sl]
+        value = hi[sl] * (255 / family.exposure)
         field = (
             owned
             & ~edges[sl]
@@ -671,12 +733,12 @@ def tips(fields, rgb, lab, ids, names, locks, tracks, edges, opaque, allowed, gr
             & ~np.isin(roles[sl], [hair_material.PALE, hair_material.GROUP])
         )
         seed = cv2.dilate(np.uint8(core), np.ones((7, 7), np.uint8)) > 0
-        film = seed & field & (luma > 61) & (rgb[sl][:, :, 0] > 0.88)
-        banks = field & ~seed & (luma > 65) & (red[sl] > 24) & (rgb[sl][:, :, 0] > 0.87)
+        film = seed & field & (value > family.high - 14) & same[sl]
+        banks = field & ~seed & (saturation[sl] > 0.50 * span) & (value > family.high - 16) & same[sl]
         if banks.sum() < max(12, size):
             continue
         colour = interpolate(rgb[sl], film, banks, 72)
-        coverage = ease((rgb[sl][:, :, 1] - colour[:, :, 1]) / 0.03)
+        coverage = ease((lo[sl] - colour[..., family.order[1]]) / 0.03)
         distance = cv2.distanceTransform(np.uint8(~core), cv2.DIST_L2, 5)
         coverage *= film * allowed[sl] * ease((3.4 - distance) / 2.1)
         patches(
@@ -692,7 +754,8 @@ def tips(fields, rgb, lab, ids, names, locks, tracks, edges, opaque, allowed, gr
             {
                 "purpose": "isolated streak on the turning face of a dyed tip",
                 "lock": k,
-                "red_support": round(support, 3),
+                "dye_channels": list(family.order),
+                "dye_support": round(support, 3),
                 "tangent_agreement": round(agreement, 3),
                 "carrier_rgb": np.rint(255 * np.median(rgb[sl][banks], 0)).astype(int).tolist(),
             },

@@ -5,6 +5,7 @@ from __future__ import annotations
 import cv2
 import hair_material
 import numpy as np
+import stroke_context as marks
 from paint_planes import HAIR
 from studio_grid import slices
 
@@ -54,6 +55,20 @@ def decide(action, record, fields, now):
     diff = now - np.float32(nominal) if nominal is not None else np.zeros(3)
     gap = float(np.linalg.norm(diff[1:]))
     chroma = float(np.linalg.norm(now[1:]))
+    if action in ("hair_patch", "pale_stain"):
+        # A coloured strip running along the lock in partial shade can
+        # be an intentional inlay. Strength alone is not evidence for a
+        # break: require an actual discontinuity, or opposed pale banks.
+        shaded = fields["shadow_fraction"]
+        if fields.get("follows_lock") and shaded >= 0.35 and gap < 14 and abs(fields["rise_L"]) < 6:
+            return "review", "aligned_shade"
+        if (
+            action == "pale_stain"
+            and shaded > 0.50
+            and fields["rise_L"] < -8
+            and record.get("opposed_white", 1) < 0.20
+        ):
+            return "review", "unconfirmed_shadow_edge"
     if action == "taper_dye":
         return "repair", "dye_supported_on_both_sides"
     if action == "pale_stain":
@@ -85,6 +100,20 @@ def decide(action, record, fields, now):
     if action == "hair_patch":
         return "repair", "warm_island"
     if action == "spot":
+        # A donor from farther along the same lock may be in a different
+        # lighting zone. If the apparent spot agrees with most of its
+        # immediate surface, the distant sample cannot justify painting it.
+        if fields["support"] > 0.50 and abs(fields["rise_L"]) < 3.0:
+            return "keep", "local_ground"
+        # Darkening dominated by value near a crossing is consistent with
+        # contact shade. A chromatic discontinuity needs separate evidence.
+        if (
+            record.get("contact")
+            and fields["rise_L"] < -3
+            and gap < 8
+            and (fields["support"] > 0.12 or fields["shadow_fraction"] > 0.40)
+        ):
+            return "review", "contact_shadow"
         if (
             diff[0] > 2.2
             and gap < max(7.0, 0.8 * diff[0])
@@ -125,6 +154,23 @@ def decide(action, record, fields, now):
 
 def classify(lab, ids, ink, depth, study, action, box, mask, part, meta, reference=None):
     vals, now = neighborhood(lab, ink, ids, depth, study, box, mask, part)
+    if action in ("hair_patch", "pale_stain") and len(meta.get("flow_axis", ())) >= 2:
+        y, x = np.where(mask)
+        if len(x) >= 8:
+            xy = np.column_stack((x + box[0], y + box[1]))
+            variance, axes = np.linalg.eigh(np.cov(xy.T))
+            tangent = axes[:, -1]
+            span = np.ptp(np.einsum("ij,j->i", xy, tangent))
+            track = np.asarray(meta["flow_axis"], float)
+            k = int(np.argmin(np.linalg.norm(track - xy.mean(0), axis=1)))
+            v = track[min(k + 1, len(track) - 1)] - track[max(0, k - 1)]
+            alignment = float(abs(v @ tangent) / max(1.0e-8, np.linalg.norm(v)))
+            vals.update(
+                tangent_agreement=round(alignment, 4),
+                follows_lock=bool(
+                    span >= 0.035 * min(ids.shape) and variance[1] >= 36 * variance[0] and alignment > 0.94
+                ),
+            )
     if action == "shadow_tint" and reference is not None:
         scope = slices(box)
         inside = (study.edge[scope] >= 96) & mask
@@ -162,7 +208,10 @@ def typical_rim(lab, ids, parts, study):
 def assess(jobs, study, lab, ids, ink, depth, roles, parts):
     """Decide on complete proposals. The unmodified pixels are the only evidence."""
     state = np.zeros_like(ids, np.uint8)
-    blocked = np.zeros_like(ids, bool)
+    # Keep the backing plate, pattern, shadow and light independent. Even
+    # when a detector proposed a smaller subset of a real mark, the
+    # complete observed mark is protected in all later painting modes.
+    blocked = study.strokes != 0 if study.strokes is not None else np.zeros_like(ids, bool)
     approved = []
     records = []
     reference = typical_rim(lab, ids, parts, study)
@@ -174,6 +223,17 @@ def assess(jobs, study, lab, ids, ink, depth, roles, parts):
         meta = item.data if action == "gradient" else item.info
         rec = classify(lab, ids, ink, depth, study, action, box, active, item.part_id, meta, reference)
         rec["grid"] = address
+        if study.strokes is not None:
+            overlap = study.strokes[sl][active]
+            count = int(np.count_nonzero(overlap))
+            rec["evidence"]["stroke_pixels"] = count
+            if count:
+                if (overlap & marks.ACCENT).any():
+                    rec.update(status="keep", reason="recurring_dye")
+                elif (overlap & marks.DOT).any():
+                    rec.update(status="keep", reason="repeated_pattern")
+                elif count >= 0.15 * len(overlap) or action == "hair_line":
+                    rec.update(status="keep", reason="light_over_shadow")
         if "preflight_id" in meta:
             rec["preflight_id"] = meta["preflight_id"]
         if rec["reason"] == "light_family":

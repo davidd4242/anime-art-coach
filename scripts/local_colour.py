@@ -79,7 +79,8 @@ def paint(patch, glaze, local):
         closed = cv2.morphologyEx(np.uint8(support), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
         if closed.sum() < 1.3 * support.sum():
             support = closed
-    fit = flow_brush.fit_mask(support, context) if context is not None or fabric else None
+    choices = []
+    fit = flow_brush.fit_mask(support, context, choices=choices) if context is not None or fabric else None
     path = outline(mask > 0) if fit is None else fit[0]
     svg = document(mask.shape, f'<path fill-rule="evenodd" fill="{color(glaze.tint)}" d="{path}"/>')
     image = render(svg)
@@ -88,7 +89,13 @@ def paint(patch, glaze, local):
         svg,
         image[..., :3],
         opacity,
-        dict(glaze.info, part_id=glaze.part_id, glaze_rgb=color(glaze.tint), flow_fitted=fit is not None),
+        dict(
+            glaze.info,
+            part_id=glaze.part_id,
+            glaze_rgb=color(glaze.tint),
+            flow_fitted=fit is not None,
+            curve_choices=choices,
+        ),
     )
 
 
@@ -857,9 +864,15 @@ def plan(
     roles,
     colour_only,
     pale_insets=False,
+    family=None,
+    evidence=None,
+    lab=None,
 ):
     """Separate permission to retouch pigment from permission to paint a new shadow."""
-    lab = to_lab(rgb)
+    lab = to_lab(rgb) if lab is None else lab
+    # A plausible highlight must not become a base-colour donor. The
+    # independent source-plane study is frozen before any local planning.
+    reserved_strokes = np.zeros_like(opaque) if evidence is None else evidence.strokes != 0
     confident = (votes >= 2) & opaque
     skin_solid = confident & ~blocked
     # The monocular depth map can spread a discontinuity beyond an occluding
@@ -887,11 +900,13 @@ def plan(
         grid,
     )
     fields = []
-    safe = safe & (roles != hair_material.GROUP)
+    safe = safe & (roles != hair_material.GROUP) & ~reserved_strokes
     hair_islands.apply_receivers(fields, receivers, ids, names, rgb, grid, safe & opaque)
     hair_islands.forks(fields, rgb, lab, ids, names, alpha, safe & (alpha >= 150), grid)
-    hair_islands.red_lines(fields, rgb, ids, names, alpha, safe & opaque, grid, roles)
-    hair_islands.tips(fields, rgb, lab, ids, names, locks, tracks, dividers, opaque, safe, grid, roles)
+    hair_islands.dye_lines(fields, rgb, ids, names, alpha, safe & opaque, grid, roles, family=family)
+    hair_islands.tips(
+        fields, rgb, lab, ids, names, locks, tracks, dividers, opaque, safe, grid, roles, family=family
+    )
     unused = safe & opaque
     hair_islands.fork_colour(
         fields, rgb, lab, ids, names, locks, tracks, relations, dividers, ink, opaque, unused, roles, grid
@@ -958,7 +973,9 @@ def plan(
     spots(
         jobs, lab, ids, parts, ink, depth, ~blocked & ~reserved & (roles != hair_material.GROUP), grid, locks
     )
-    selected, deferred = restrict_hair(jobs, locks, tracks, lab, ids, depth, allowed, ink, grid)
+    selected, deferred = restrict_hair(
+        jobs, locks, tracks, lab, ids, depth, allowed & ~reserved_strokes, ink, grid
+    )
     data = {
         "gradients": [{"part_id": r.part_id, "box": r.box, "grid": r.address, **r.data} for r in ramps],
         "palette_before": stats,
