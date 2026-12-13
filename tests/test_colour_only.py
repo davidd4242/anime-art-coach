@@ -63,6 +63,19 @@ class PigmentTest(unittest.TestCase):
             self.assertFalse(actual[:, :130].any())
             self.assertFalse(actual[:, 320:].any())
 
+    def test_subpixel_band_requires_repeated_directional_support(self):
+        # A source could be cropped, so test the native short side separately.
+        rgb = np.full((80, 100, 3), [252, 107, 127], np.float32) / 255.0
+        for x in (24, 30, 36, 42, 73):
+            rgb[34:44, x] = np.float32([252, 138, 151]) / 255.0
+        hair = np.ones(rgb.shape[:2], bool)
+        dye = (rgb[:, :, 1] * 255) < 120
+        detected = hair_material._grouped(rgb, hair, ~hair, dye, 1024)
+        self.assertTrue(detected[36, [24, 30, 36, 42]].all())
+        self.assertFalse(detected[:, 73].any())
+        resolved = hair_material._grouped(rgb, hair, ~hair, dye, 2048)
+        self.assertFalse(resolved.any())
+
     def test_no_transfer_from_clothes_or_across_alpha(self):
         dims = (300, 280)
         ids = np.ones(dims, np.uint16)

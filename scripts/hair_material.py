@@ -97,7 +97,13 @@ def _bodies(light, scale, dark):
 def _grouped(rgb, hair, body, dye, scale):
     """Several short marks aligned across the same patch of dyed pigment."""
     r, g, _ = (rgb * 255).transpose(2, 0, 1)
-    ridge = hair & ~body & (r > 226) & (g > 148) & (r - g < 105)
+    # Estimate a short dab at 0.1% of the short dimension. When
+    # its footprint is under two pixels, averaging with the red ground
+    # can hide most of a 30-code-value green-channel excursion. Compensate
+    # at most half of that loss. All spatial and group tests still apply.
+    coverage = np.clip(scale * 0.001 / 2.0, 0.5, 1.0)
+    allowance = round(30.0 * (1.0 - coverage))
+    ridge = hair & ~body & (r > 226) & (g > 148 - allowance) & (r - g < 105 + allowance)
     n, cc, s, centers = cv2.connectedComponentsWithStats(np.uint8(ridge))
     slender = []
     for i in range(1, n):
