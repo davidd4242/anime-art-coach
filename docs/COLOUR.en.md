@@ -33,7 +33,7 @@ In Krita hide the final group and show the separate paint group. The bottom-to-t
 The automatic checkpoint is `studio-svg-11`. An initial global scan can help parsing. After resolving the lock axes and order, weak dye proposals are measured again on the source. The local fit uses opposite ends of the same track and an independent test band. Ink, lightness or depth steps, non-continuous contacts, pale bases and grouped highlights limit the donors. An interlaced track may yield evidence while remaining protected.
 
 * In `paint/dye_zone_id.png`, every nonzero 16-bit value is a connected sampling zone. Track and zone identifiers are local to one run.
-* `paint/dye_guard.png` reserves the one-pixel antialias fringe of deferred marks on their own surface against other brushes.
+* `paint/dye_guard.png` reserves the antialias fringe of deferred marks against other brushes. It extends one pixel within a zone and a further pixel on a divider of the same track. Sampling never crosses that divider. An expanded candidate needs another fit on the original wash, recorded as `refit`.
 * In `paint/dye_samples.json`, check the tangent, lightness band, neighbouring contacts and the two disjoint coordinate sets `fit_xy` and `test_xy`. Use `sample_id` to find `lock_wash` in `paint/preflight.json`. The separate global verdict `requires_lock_sampling` grants no permission to paint.
 * `outer_error` uses the 70th percentile in the local lock fit. Ordinary two-ring proposals use the 75th percentile. `tests/verify_studio.py` checks donor and patch ownership. Confirm actual writes under `foreign_pigment`, including the final SVG opacity.
 

@@ -529,7 +529,7 @@ def run(
             )
             # Other brushes can have a wider antialias footprint than
             # the compact mark that triggered the veto.
-            dye_guard = lock_pigment.guard(lock_marks, dye_zones)
+            dye_guard = lock_pigment.guard(lock_marks, dye_zones, lock_ids, surface[1])
             veto |= dye_guard
             state[dye_guard & (state == 1)] = 3
             del lab

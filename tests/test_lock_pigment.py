@@ -82,6 +82,22 @@ def trial(kind="plain", horizontal=False, inter=False):
 
 
 class LockSamplingTests(unittest.TestCase):
+    def test_refit_keeps_a_darker_line_and_drops_new_target_from_donors(self):
+        wash = np.full((45, 45, 3), [65, 45, 7], np.float32)
+        full = np.zeros(wash.shape[:2], bool)
+        full[18:27, 18:27] = True
+        seed = full.copy()
+        seed[:, 18:20] = False
+        wash[full] += [-3, 0, -10]
+        wash[18:27, 19, 0] -= 4
+        target, amount, fit, test, meta = lp._fit(wash, seed, np.ones_like(seed), np.array([0, 1]), 1600)
+        self.assertTrue(meta["refit"])
+        self.assertTrue((amount[full] > 0.9).all())
+        self.assertFalse(amount[~full].any())
+        self.assertFalse(((fit | test) & full).any())
+        self.assertLess(target[22, 19, 0], target[22, 22, 0] - 3)
+        self.assertAlmostEqual(float(target[22, 19, 2]), 7, places=1)
+
     def test_a_veto_covers_the_fringe_and_stops_at_the_zone(self):
         fields, zones, _ = trial("repeat")
         field = fields[0]
@@ -92,6 +108,15 @@ class LockSamplingTests(unittest.TestCase):
         self.assertFalse(blocked[y:b, x - 1].any())
         self.assertFalse(blocked[y:b, r + 1].any())
         self.assertTrue(blocked[y:b, x:r][field.mask()].all())
+        dividers = np.zeros_like(zones, bool)
+        dividers[:, r : r + 3] = True
+        locks = np.ones_like(zones)
+        locks[:, r + 2 :] = 2
+        zones[dividers] = 0
+        extension = lp.guard([field], zones, locks, dividers)
+        self.assertTrue(extension[y:b, r + 1].any())
+        self.assertFalse(extension[:, r + 2 :].any())
+        self.assertFalse(zones[dividers].any())
 
     def test_opposed_donors_are_disjoint_and_owned(self):
         for direction in [True, False]:

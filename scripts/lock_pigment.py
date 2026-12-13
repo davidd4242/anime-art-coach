@@ -121,7 +121,7 @@ def _visible_donors(surface, mask, outside):
     return seen
 
 
-def _fit(z, mask, surface, axis, scale):
+def _fit(z, mask, surface, axis, scale, *, refine=True):
     along, across, d, near, far, xy = _plane(mask, axis, scale)
     # Keep centerline donors close to the target lane. At narrow tips
     # opposed evidence along the flow is more informative than box width.
@@ -190,7 +190,41 @@ def _fit(z, mask, surface, axis, scale):
     weight = ease((amplitude - 1.45) / 2.55) * ease((3.1 + 0.10 * amplitude - residual) / 1.9)
     weight *= surface & (d < 1.9)
     weight[mask & (amplitude > 3) & (residual < 3.5)] = 1
+
+    # Resolve a partially covered mark once, measuring its colour axis
+    # separately from a darker streak underneath. The enlarged support
+    # requires a fresh pair of rings on the original lock.
+    chroma = med[1:] / gap
+    shift = diff[..., 1:] @ chroma
+    side = diff[..., 1:] - shift[..., None] * chroma
+    fraction = np.clip(shift / gap, 0.0, 1.0)
+    valley = diff[..., 0] - med[0] * fraction
+    coherent = (
+        (shift > 0.42 * gap)
+        & (shift < 1.5 * gap)
+        & (np.linalg.norm(side, axis=2) < 0.31 * gap)
+        & (abs(valley) < 0.54 * gap)
+    )
+    if refine:
+        extended = surface & (d <= max(2.0, 0.00165 * scale)) & coherent
+        _, clusters = cv2.connectedComponents(np.uint8(mask | extended))
+        joined = clusters == clusters[mask][0]
+        if np.all(joined[mask]) and mask.sum() < joined.sum() <= 1.55 * mask.sum():
+            second = _fit(z, joined, surface, axis, scale, refine=False)
+            if (
+                second is not None
+                and (auto or second[-1]["review_only"])
+                and np.linalg.norm(np.asarray(second[-1]["reference_lab"]) - np.median(target[mask], 0)) < 2.5
+            ):
+                return second
+    # Retain a bounded, darker residual orthogonal to the foreign hue.
+    # This only affects pixels inside the verified compact component.
+    preserve = ease((-valley - 1.0) / 1.8) * coherent * mask
+    target[..., 0] += preserve * np.maximum(valley, -6)
+    target[..., 1:] += preserve[..., None] * side
+    weight[mask & coherent] = 1.0
     meta = {
+        "refit": not refine,
         "purpose": "local chroma excursion between opposed samples on one dyed lock",
         "detector": "lock_wash",
         "review_only": not bool(auto),
@@ -367,17 +401,25 @@ def inspect(
     return fields, zones, records
 
 
-def guard(fields, zones):
-    """Protect the measured mark and its antialiased rim on the same surface."""
+def guard(fields, zones, locks=None, dividers=None):
+    """Protect the visible rim, including its continuation on a same-track divider."""
     blocked = np.zeros_like(zones, bool)
     for field in fields:
         if not field.info["review_only"]:
             continue
         x, y, r, b = field.box
-        left, top = max(0, x - 1), max(0, y - 1)
-        sl = np.s_[top : b + 1, left : r + 1]
+        left, top = max(0, x - 2), max(0, y - 2)
+        sl = np.s_[top : b + 2, left : r + 2]
         core = np.zeros_like(zones[sl], np.uint8)
         core[y - top : b - top, x - left : r - left] = field.mask()
         rim = cv2.dilate(core, np.ones((3, 3), np.uint8)) > 0
-        blocked[sl] |= rim & (zones[sl] == field.info["dye_zone"])
+        owned = zones[sl] == field.info["dye_zone"]
+        if dividers is not None and locks is not None:
+            # A buffered seam can cut the measured dab short. The adjacent
+            # streak brush may otherwise cross that exact seam. Protect one
+            # more sample there without ever licensing it as a donor.
+            edge = dividers[sl] & (locks[sl] == field.info["lock"])
+            reach = cv2.dilate(np.uint8(rim & (owned | edge)), np.ones((3, 3), np.uint8)) > 0
+            blocked[sl] |= reach & edge
+        blocked[sl] |= rim & owned
     return blocked

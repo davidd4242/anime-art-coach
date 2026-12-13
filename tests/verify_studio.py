@@ -365,13 +365,14 @@ def verify_paint(folder, report, original, result, changed, ids):
     )
     if report["checkpoint"] == "studio-svg-11":
         zones = png(d / "dye_zone_id.png")
+        locks = png(folder / "form/lock_id.png")
+        dividers = png(folder / "form/dividers.png")
         if (d / "dye_guard.png").is_file():
             guard = png(d / "dye_guard.png") > 0
             assert not changed[guard].any() and not (roles[guard] == 4).any()
-            assert (zones[guard] != 0).all()
+            assert ((zones[guard] != 0) | dividers[guard]).all()
+            assert (locks[guard] != 0).all()
             assert png(folder / "colour_protected.png")[guard].all()
-        locks = png(folder / "form/lock_id.png")
-        dividers = png(folder / "form/dividers.png")
         samples = read("dye_samples")
         assert zones.shape == locks.shape and int(zones.max()) == report["parsing"]["dye_zones"]
         assert not zones[dividers | (locks == 0) | (roles == 1) | (roles == 2)].any()
