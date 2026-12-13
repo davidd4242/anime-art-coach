@@ -264,6 +264,24 @@ class IntentTests(unittest.TestCase):
 
 
 class GeometryTests(unittest.TestCase):
+    def test_overshoot_is_checked_before_eliminating_longer_fits(self):
+        # A slim shaded arc. The tight bounding box hides ink beyond its
+        # endpoints, so testing only the cheapest fit can reject the loop.
+        y, x = np.indices((96, 175))
+        centre = 22 + 46 * np.abs((x - 87) / 62.5) ** 2.3
+        mask = (abs(y - centre) < 2) & (abs(x - 87) <= 62.5)
+        selected = []
+        path, alpha = flow_brush._loop(mask, None, selected)
+        self.assertEqual(path.count("M"), 1)
+        self.assertTrue(selected)
+        self.assertGreaterEqual(alpha[mask].min(), 0.40)
+        self.assertLessEqual(alpha.sum(), mask.sum() * 2.3)
+        # Extra padding outside the same target must not change the decision.
+        choices = []
+        _, padded_alpha = flow_brush._loop(np.pad(mask, 7), None, choices)
+        self.assertEqual(selected, choices)
+        np.testing.assert_allclose(alpha, padded_alpha[7:-7, 7:-7], atol=1 / 255)
+
     def test_local_ink_never_opens_the_marked_end_or_a_distributed_seam(self):
         shape = (380, 320)
         labels = np.ones(shape, np.uint16)

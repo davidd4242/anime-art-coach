@@ -125,8 +125,12 @@ def _loop(mask, guide, choices):
         if area < 12 or len(loop) < 14:
             paths.append(curve_path(fit_loop(loop)))
             continue
-        lo = np.floor(loop.min(0)).astype(int).clip(0)
-        hi = np.ceil(loop.max(0)).astype(int)
+        # Test each candidate with its entire allowed overshoot. A tight
+        # bounding box clips an excursion before scoring, so a short,
+        # infeasible loop can displace a valid longer one and then fail
+        # only at the final full-crop check.
+        lo = np.floor(loop.min(0) - 6).astype(int).clip(0)
+        hi = np.minimum(np.ceil(loop.max(0) + 6).astype(int), mask.shape[::-1])
         window = np.s_[lo[1] : hi[1], lo[0] : hi[0]]
         local = loop - lo
         shape = mask[window].shape
@@ -140,7 +144,7 @@ def _loop(mask, guide, choices):
         matrices = {}
         for margin in (0.60, 1.12, 1.70):
             previous = 0
-            for spacing in (55, 35, 22, 14):
+            for spacing in (55, 44, 35, 28, 22, 18, 14):
                 k = int(np.clip(round(5 + len(loop) / spacing), 6, 60))
                 if k == previous:
                     continue
