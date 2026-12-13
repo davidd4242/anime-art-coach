@@ -1,0 +1,272 @@
+"""Turn a bound visual review into local edit inputs and apply only its allowed pixels."""
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from .geometry import fit_grid, reshape_rgba
+from .observe import digest, read, rgba, save, write
+from .pieces import bbox, poly
+
+
+def make_request(source, review, output, *, layers=None):
+    spec = read(review)
+    output = Path(output)
+    if spec.get("source_sha256") != digest(source):
+        raise ValueError("Review does not belong to this image")
+    im = rgba(source)
+    raw = np.array(im)
+    if list(im.size) != spec["size"]:
+        raise ValueError("Different source dimensions")
+    width, height = im.size
+
+    def mask_for(row):
+        if len(row) < 3:
+            raise ValueError("Not enough mask vertices")
+        xy = np.array(row, float)
+        if xy.shape != (len(row), 2) or not np.isfinite(xy).all() or np.any((xy < 0) | (xy >= im.size)):
+            raise ValueError("Invalid mask polygon")
+        return poly(raw.shape[:2], xy)
+
+    owners = None
+    if layers is not None:
+        path = Path(layers)
+        summary = read(path / "report.json")
+        if (
+            summary["source_sha256"] != digest(source)
+            or digest(path / "owner.png") != summary["owner_sha256"]
+        ):
+            raise ValueError("Stale layer order")
+        with Image.open(path / "owner.png") as imap:
+            owners = np.array(imap)
+        if owners.shape != raw.shape[:2]:
+            raise ValueError("Layer map size differs from target")
+        codes = {n["id"]: n["number"] for n in read(path / "parts.json") if n.get("pixels")}
+    allowed = np.zeros(raw.shape[:2], bool)
+    for part in spec["regions"]:
+        mark = np.zeros_like(allowed)
+        for area in part["polygons"]:
+            mark |= mask_for(area)
+        if owners is not None:
+            keys = part.get("owners", [part["id"]])
+            if not keys or not all(k in codes for k in keys):
+                raise ValueError("No visible layer for this detail")
+            mark &= np.isin(owners, [codes[k] for k in keys])
+        if not mark.any():
+            raise ValueError("No pixels inside the requested visible layer")
+        allowed |= mark
+    for exclusion in spec.get("exclude", []):
+        allowed &= ~mask_for(exclusion)
+    if not spec.get("silhouette", False):
+        allowed &= raw[:, :, 3] > 0
+    if not allowed.any():
+        raise ValueError("Empty edit selection")
+    x, y, r, b = bbox(allowed)
+    sx = int(np.ceil(0.25 * (r - x)))
+    sy = int(np.ceil(0.25 * (b - y)))
+    lo = max(0, x - sx)
+    top = max(0, y - sy)
+    right = min(width, r + sx)
+    end = min(height, b + sy)
+    context = spec.get("context", [lo, top, right, end])
+    l, t, u, v = map(int, context)
+    if not (0 <= l <= lo and 0 <= t <= top and right <= u <= width and end <= v <= height):
+        raise ValueError("Include a 25 percent context on each available side")
+    factor = min(10, max(1, round(1500 / max(u - l, v - t))))
+    output.mkdir(parents=True, exist_ok=False)
+    write(output / "vision.json", spec)
+    save(output / "allowed.png", allowed)
+    preview = raw.copy()
+    preview[allowed, :3] = [12, 167, 140]
+    save(output / "overlay.png", preview)
+    clip = (l, t, u, v)
+    size = (factor * (u - l), factor * (v - t))
+    crop = im.crop(clip)
+    crop.save(output / "original.png")
+    if crop.getchannel("A").getextrema() == (255, 255):
+        crop = crop.convert("RGB")
+    crop.resize(size, Image.Resampling.LANCZOS).save(output / "input.png")
+    local = Image.fromarray(np.uint8(allowed[t:v, l:u]) * 255)
+    local.resize(size, Image.Resampling.NEAREST).save(output / "mask.png")
+    save(output / "marked.png", preview[t:v, l:u])
+    req = {
+        "source_sha256": spec["source_sha256"],
+        "size": list(im.size),
+        "box": [x, y, r, b],
+        "crop": list(clip),
+        "scale": factor,
+        "description": spec["instruction"],
+        "pixels": int(allowed.sum()),
+        "silhouette": bool(spec.get("silhouette", False)),
+        "mask_sha256": digest(output / "allowed.png"),
+        "input_sha256": digest(output / "input.png"),
+        "local_mask_sha256": digest(output / "mask.png"),
+    }
+    write(output / "request.json", req)
+    return req
+
+
+def apply(source, request, repaint, output, correspondences=None):
+    request = Path(request)
+    expected = read(request / "request.json")
+    for p, key in [
+        (source, "source_sha256"),
+        (request / "allowed.png", "mask_sha256"),
+        (request / "input.png", "input_sha256"),
+        (request / "mask.png", "local_mask_sha256"),
+    ]:
+        if digest(p) != expected[key]:
+            raise ValueError("Input or edit mask changed")
+    l, t, r, b = expected["crop"]
+    w, h = r - l, b - t
+    src = np.array(rgba(source))
+    with Image.open(request / "allowed.png") as mask:
+        allowed = np.array(mask) > 0
+    if allowed.shape != src.shape[:2]:
+        raise ValueError("Mismatched mask shape")
+    local = allowed[t:b, l:r]
+    if local.sum() != allowed.sum():
+        raise ValueError("The mask escapes its edit context")
+    body = rgba(repaint)
+    if abs((body.width / body.height) / (w / h) - 1) > 0.12:
+        raise ValueError("The returned crop changed aspect ratio")
+    size = tuple(max(1, i * expected["scale"]) for i in (w, h))
+    detailed = body.resize(size, Image.Resampling.LANCZOS)
+    if correspondences is not None:
+        anchors = read(correspondences)
+        if anchors.get("sha256") != digest(repaint):
+            raise ValueError("Wrong registration source")
+        src_pts = np.asarray(anchors["returned"], float) * np.array(size) / body.size
+        dst_pts = np.asarray(anchors["target"], float)
+        if len(src_pts) < 3 or src_pts.shape != dst_pts.shape or not np.isfinite(src_pts + dst_pts).all():
+            raise ValueError("Need at least three finite paired anchors")
+        corners = np.array([[0, 0], [0, size[1] - 1], [size[0] - 1, 0], [size[0] - 1, size[1] - 1]], float)
+        gx, gy = fit_grid(size, np.vstack([src_pts, corners]), np.vstack([dst_pts, corners]))
+        xy, xx = np.gradient(gx)
+        yy, yx = np.gradient(gy)
+        if (xx * yy - xy * yx).min() < 0.15:
+            raise ValueError("Unsafe local registration")
+        detailed = Image.fromarray(reshape_rgba(np.asarray(detailed), (gx, gy)))
+    patch = np.asarray(detailed.resize((w, h), Image.Resampling.LANCZOS))
+    a = src.copy()
+    view = a[t:b, l:r]
+    weight = np.minimum(1, cv2.distanceTransform(np.uint8(local), cv2.DIST_L2, 5) / 1.6)
+    if not expected["silhouette"]:
+        if (patch[local, 3] < 245).any():
+            raise ValueError("A colour repair returned transparent pixels inside the mask")
+        weight *= src[t:b, l:r, 3] > 0
+        n = 3
+    else:
+        n = 4
+    edited = view[..., :n] * (1 - weight[..., None]) + patch[..., :n] * weight[..., None]
+    view[local, :n] = np.uint8(np.rint(edited[local]))
+    changed = np.any(src != a, axis=2)
+    if changed[~allowed].any():
+        raise RuntimeError("Edit escaped its mask")
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=False)
+    save(output / "result.png", a)
+    save(output / "change_mask.png", changed)
+    detailed.save(output / "aligned.png")
+    result = {
+        "source_sha256": digest(source),
+        "repaint_sha256": digest(repaint),
+        "edit_sha256": expected["mask_sha256"],
+        "changed_pixels": int(changed.sum()),
+        "outside_mask": int(changed[~allowed].sum()),
+        "alpha_changed": int(np.sum(a[:, :, 3] != src[:, :, 3])),
+        "result_sha256": digest(output / "result.png"),
+    }
+    write(output / "writeback.json", result)
+    return result
+
+
+def restore_original(original, canvas, review, output):
+    """Project only specified original details. Never resize or warp the generated canvas."""
+    spec = read(review)
+    if digest(original) != spec["original_sha256"] or digest(canvas) != spec["canvas_sha256"]:
+        raise ValueError("Original and canvas must match the inspection")
+    donor = rgba(original)
+    base = np.array(rgba(canvas))
+    h, w = base.shape[:2]
+    if [w, h] != spec["size"] or list(donor.size) != spec["original_size"]:
+        raise ValueError("Changed resolution")
+    changed = base.copy()
+    allowed = np.zeros((h, w), bool)
+    results = []
+    for item in spec["regions"]:
+        mask = poly((h, w), item["target_mask"])
+        if np.any(allowed & mask) or not mask.any():
+            raise ValueError("Overlapping or empty repair")
+        if np.any(base[mask, 3] < 180):
+            raise ValueError("Texture restoration requires a solid surface")
+        l, t, r, b = bbox(mask)
+        u0 = np.float32(item["source_quad"])
+        u1 = np.float32(item["target_quad"])
+        for points, extent in [(u0, donor.size), (u1, (w, h))]:
+            if (
+                points.shape != (4, 2)
+                or not np.isfinite(points).all()
+                or not cv2.isContourConvex(points)
+                or np.any((points < 0) | (points >= extent))
+            ):
+                raise ValueError("Invalid texture anchors")
+        if cv2.contourArea(u0, oriented=True) * cv2.contourArea(u1, oriented=True) <= 0:
+            raise ValueError("Texture reflection is not allowed")
+        tx = cv2.getPerspectiveTransform(u1, u0)
+        scale = max(1, min(6, round(np.sqrt(cv2.contourArea(u0) / max(1.0, cv2.contourArea(u1))))))
+        y, x = np.indices(((b - t) * scale, (r - l) * scale), np.float32)
+        source = cv2.perspectiveTransform(
+            np.stack([l + (x + 0.5) / scale - 0.5, t + (y + 0.5) / scale - 0.5], 2), tx
+        )
+        if not np.isfinite(source).all():
+            raise ValueError("Unstable texture projection")
+        x0, y0 = np.maximum(0, np.floor(source.min((0, 1))).astype(int) - 3)
+        x1, y1 = np.minimum(donor.size, np.ceil(source.max((0, 1))).astype(int) + 4)
+        tile = np.array(donor.crop((int(x0), int(y0), int(x1), int(y1))))
+        piece = cv2.remap(tile, np.float32(source - [x0, y0]), None, cv2.INTER_CUBIC)
+        part = cv2.resize(piece, (r - l, b - t), interpolation=cv2.INTER_AREA)
+        m = mask[t:b, l:r]
+        if not (part[m, 3] >= 240).all():
+            raise ValueError("Original detail lacks opaque support")
+        coverage = cv2.distanceTransform(np.uint8(np.pad(m, 1)), cv2.DIST_L2, 5)[1:-1, 1:-1]
+        blend = np.clip((coverage - 0.5) / 1.3, 0, 1) * float(item.get("strength", 1))
+        if not np.isfinite(blend).all() or np.any(blend > 1) or np.any(blend < 0):
+            raise ValueError("Invalid opacity")
+        current = changed[t:b, l:r, :3]
+        current[:] = np.uint8(np.rint(current * (1 - blend[..., None]) + part[:, :, :3] * blend[..., None]))
+        allowed |= mask
+        results.append(
+            {
+                "id": item["id"],
+                "box": [l, t, r, b],
+                "source_bounds": [int(u) for u in [x0, y0, x1, y1]],
+                "sample_factor": scale,
+                "mask_pixels": int(m.sum()),
+            }
+        )
+    if not allowed.any():
+        raise ValueError("No original details specified")
+    edited = np.any(changed != base, axis=2)
+    if np.any(edited & ~allowed) or not np.array_equal(base[:, :, 3], changed[:, :, 3]):
+        raise RuntimeError("Mask failure")
+    output = Path(output)
+    output.mkdir(exist_ok=False, parents=True)
+    save(output / "result.png", changed)
+    save(output / "allowed.png", allowed)
+    save(output / "change_mask.png", edited)
+    report = {
+        "original_sha256": digest(original),
+        "canvas_sha256": digest(canvas),
+        "review_sha256": digest(review),
+        "result_sha256": digest(output / "result.png"),
+        "details": results,
+        "changed": int(edited.sum()),
+        "outside_mask": 0,
+        "changed_alpha": 0,
+        "generated_canvas_resampled": False,
+    }
+    write(output / "report.json", report)
+    return report
