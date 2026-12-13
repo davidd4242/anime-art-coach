@@ -11,6 +11,9 @@ import contour_repair
 import cv2
 import detail_protection
 import eye_locator
+import form_color
+import form_pose
+import form_study
 import numpy as np
 import studio_models
 from colorfix import load_source
@@ -128,7 +131,9 @@ def locate_job(number, action, box, selection, address, grid, padding, ids, prot
     loc = (x - u, y - v, r - u, b - v)
     sl = slices(crop)
     target = np.zeros(ids[sl].shape, bool)
-    if action == "contour":
+    if action in form_color.MODES:
+        target[slices(loc)] = selection.mask()
+    elif action == "contour":
         target[slices(loc)] = selection.mask()
         # Only the outline brush may touch antialiased edges. Depth and part
         # evidence is sampled inward along the trace, never from the backdrop.
@@ -166,11 +171,15 @@ def write_patch(folder, rec, patch, svg, brush, opacity, strength, sl, original,
     (folder / "repair.svg").write_text(svg, encoding="utf-8")
     allowed = patch.target & patch.allowed
     mask = np.uint8(np.rint(255 * np.clip(opacity * strength, 0, 1) * allowed))
-    Image.fromarray(mask).save(folder / "opacity.png")
     weight = mask.astype(np.float32) / 255
     edited = patch.rgb + weight[..., None] * (brush - patch.rgb)
     pixels = np.uint8(np.rint(np.clip(edited, 0, 1) * 255))
     hit = allowed & np.any(pixels != original[sl], axis=2)
+    # A nonzero fractional stroke may quantize back to its original RGB.
+    # Zero such coverage before a later brush legitimately touches that pixel.
+    # Every rasterized correction then has exactly one owner in the ORA.
+    mask[~hit] = 0
+    Image.fromarray(mask).save(folder / "opacity.png")
     result[sl][hit] = pixels[hit]
     changed[sl] |= hit
     update_stack(stack, sl, hit, edited, rec["action"], brush, weight)
@@ -191,6 +200,10 @@ def run(
     part_guide=None,
     eye_boxes=(),
     auto_eyes=False,
+    form_analysis=False,
+    form_guide=None,
+    auto_form=False,
+    shadow_style=None,
 ):
     start = time.perf_counter()
     source, directory = Path(source), Path(directory)
@@ -198,6 +211,17 @@ def run(
         raise ValueError("Use padding in (0.20, 2] and strength in [0, 1]")
     if study_only and fixes:
         raise ValueError("Study only cannot be combined with a repair request")
+    form_analysis = form_analysis or form_guide is not None or auto_form
+    if auto_form and form_guide is not None:
+        raise ValueError("Choose --form-guide or --auto-form")
+    if fixes and (form_guide or auto_form):
+        raise ValueError("Use a separate pass for --fix and form painting")
+    if shadow_style is not None and not (form_guide or auto_form):
+        raise ValueError("Choose --form-guide or --auto-form to apply --shadow-style")
+    shadow_style = shadow_style or "hybrid"
+    if shadow_style not in form_color.STYLES:
+        raise ValueError("Unknown shadow style")
+    pose_path = form_pose.model_path(models) if form_analysis else None
     model_files = {k: studio_models.verified(models, k) for k in studio_models.MODELS}
     eye_files = eye_locator.verified_files(models) if auto_eyes else {}
     studies = read_studies(references)
@@ -212,6 +236,7 @@ def run(
         grid.box(addr)
     explicit = detail_protection.read_mask(protect, src.shape[:2]) if protect else None
     digest = detail_protection.file_digest(source)
+    paint_plan = form_color.read_guide(form_guide, digest, size)
     if part_guide is not None:
         guide = json.loads(Path(part_guide).read_text(encoding="utf-8"))
         if not isinstance(guide, dict) or guide.get("source_sha256") != digest:
@@ -285,6 +310,30 @@ def run(
     jobs, detection = (
         ([], None) if study_only else targets(src, alpha, grid, fixes, ids, depth, geometry.gmap, reviewed)
     )
+    form_info = None
+    if form_analysis:
+        support = visible if alpha is None else alpha >= 128
+        plans, lock_ids, swatches, form_info, advisory = form_study.study(
+            directory,
+            paint_plan,
+            digest,
+            pose_path,
+            grid,
+            preview,
+            src,
+            support,
+            ids,
+            part_names,
+            depth,
+            stack.lines[..., 3],
+            protected,
+            auto_form,
+            reviewed,
+        )
+        if study_only:
+            form_info["applied_plan"] = "analysis"
+        else:
+            jobs.extend(plans)
     original = np.uint8(np.rint(src * 255))
     result = original.copy()
     changed = np.zeros_like(opaque)
@@ -317,7 +366,14 @@ def run(
             radius,
         )
         try:
-            if action == "contour":
+            if action in form_color.MODES:
+                # Provisional side-locks can reject cloth changes but never authorize colour.
+                patch.allowed &= ~advisory[sl]
+                rec.update(stroke_id=selection.spec["id"], pin=selection.spec["pin"])
+                svg, brush, opacity, info = form_color.paint(
+                    patch, selection, np.array(crop[:2]), part_names, lock_ids[sl], swatches, shadow_style
+                )
+            elif action == "contour":
                 svg, brush, opacity, info = contour_repair.stroke(selection, patch, np.array(crop[:2]), ratio)
                 info.update(reference_count=outline_refs, outline_ratio=round(ratio, 4))
             elif action == "ink":
@@ -348,12 +404,14 @@ def run(
         Image.fromarray(final[slices(rec["crop"])]).save(directory / rec["folder"] / "after.png")
     if np.any(changed & protected) or not np.array_equal(result[~changed], original[~changed]):
         raise RuntimeError("Local writeback escaped its mask")
+    if form_analysis:
+        form_study.finish(directory, records, preview, original, final, form_info)
     stack.write(directory, alpha, src)
     Image.fromarray(final).save(directory / "result.png")
     Image.fromarray(protected).save(directory / "protected.png")
     Image.fromarray(changed).save(directory / "change_mask.png")
     report = {
-        "checkpoint": "studio-svg-2",
+        "checkpoint": "studio-svg-3" if form_analysis else "studio-svg-2",
         "size": size,
         "canvas": mode,
         "source_sha256": digest,
@@ -380,6 +438,13 @@ def run(
         "changed_pixels": int(changed.sum()),
         "seconds": round(time.perf_counter() - start, 2),
     }
+    if form_info:
+        report["form"] = form_info
+        report["params"]["shadow_style"] = shadow_style
+        report["params"]["form_guide_sha256"] = (
+            detail_protection.file_digest(Path(form_guide)) if form_guide else None
+        )
+        report["seconds"] = round(time.perf_counter() - start, 2)
     write_json(directory / "report.json", report)
     print(f"Studio: {len(jobs)} crops, {changed.sum()} changed pixels -> {directory}")
     return directory / "result.png"

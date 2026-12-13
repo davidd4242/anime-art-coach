@@ -82,6 +82,10 @@ def export(source, folder, destination):
         )
 
     for name, title in (
+        ("form/pose", "关节投影与不确定点"),
+        ("form/folds", "衣褶方向与固定点"),
+        ("form/locks", "发束可见段"),
+        ("form/brushes", "取样后的笔触路径"),
         ("eye_locations", "眼睑与瞳孔候选"),
         ("targets", "网格与问题框"),
         ("parts", "部位标注"),
@@ -119,7 +123,15 @@ def export(source, folder, destination):
                 rgba[zones == k] = [*colors[k], 160]
                 add(evidence, f"{row['grid']} · {title}", encoded(Image.fromarray(rgba)), left=l, top=t)
     claimed = np.zeros_like(delta)
-    names = {"glare": "亮纹", "contour": "轮廓", "shade": "暗斑", "ink": "接线"}
+    names = {
+        "glare": "亮纹",
+        "contour": "轮廓",
+        "shade": "暗斑",
+        "ink": "接线",
+        "turn": "转面阴影",
+        "contact": "接触暗边",
+        "bounce": "反光",
+    }
     for i, record in enumerate(report["patches"], 1):
         if record["status"] != "applied":
             continue
@@ -136,6 +148,8 @@ def export(source, folder, destination):
         patch[hit, :3] = after[sl][hit, :3]
         patch[hit, 3] = 255
         title = f"{i:02} · {names[record['action']]} · {record['address']}"
+        if record.get("stroke_id"):
+            title = record["stroke_id"] + " · " + names[record["action"]] + " · " + record["address"]
         add(paint, title, encoded(Image.fromarray(patch)), "svg:src-atop", l, t)
     if not np.array_equal(claimed, delta):
         raise ValueError("Change outside the recorded patches")

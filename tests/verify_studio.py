@@ -57,6 +57,43 @@ def verify_layers(path, original, expected):
         np.testing.assert_array_equal(image("mergedimage.png"), expected)
 
 
+def verify_form(folder, report, ids, changed):
+    """The form-only pixels must agree with their fitted object and permitted locks."""
+    forms = folder / "form"
+    wash = png(forms / "wash_id.png")
+    locks = png(forms / "lock_id.png")
+    extra = png(forms / "possible_hair.png")
+    summary = report["form"]
+    assert wash.shape == ids.shape == locks.shape and not np.any((wash > 0) & ~changed)
+    assert locks.dtype == np.uint16 and np.count_nonzero(locks) == summary["lock_pixels"]
+    assert int(extra.sum()) == summary["possible_hair_px"]
+    assert not (extra & (wash != 0)).any()
+    records = json.loads((forms / "locks.json").read_text(encoding="utf-8"))
+    assert sum(t["pixels"] for t in records) == summary["lock_pixels"]
+    blockers = set()
+    for r in records:
+        if r["part"] == "possible_hair":
+            blockers.add(r["id"])
+        x, y = np.array(r["axis"]).T
+        assert (locks[y, x] == r["id"]).all()
+    modes = ("turn", "contact", "bounce")
+    expected = np.zeros_like(wash)
+    for rec in report["patches"]:
+        if rec["status"] != "applied" or rec["action"] not in modes:
+            continue
+        sl = slices(rec["crop"])
+        use = png(folder / rec["folder"] / "opacity.png") > 0
+        assert int(use.sum()) == rec["changed_pixels"]
+        assert np.all(ids[sl][use] == rec["part_id"])
+        if rec["lock_ids"]:
+            assert not blockers.intersection(rec["lock_ids"])
+            assert np.isin(locks[sl][use], rec["lock_ids"]).all()
+        assert not expected[sl][use].any()
+        expected[sl][use] = modes.index(rec["action"]) + 1
+    np.testing.assert_array_equal(expected, wash)
+    assert {k: int(np.sum(wash == i)) for i, k in enumerate(modes, 1)} == summary["paint_pixels"]
+
+
 def verify(source, folder):
     """Use only the emitted vectors, masks and pristine source. No models required."""
     report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
@@ -79,6 +116,8 @@ def verify(source, folder):
     for rec in parts["parts"]:
         x, y = rec["anchor"]
         assert ids[y, x] == rec["id"] and grid.locate(x, y) == rec["grid"]
+    if "form" in report:
+        verify_form(folder, report, ids, changed)
     depth = png(folder / "original_layers/layer_depth.png")
     assert depth.dtype == np.uint16 and depth.shape == changed.shape
     if report.get("eye_windows", 0):

@@ -12,6 +12,8 @@
 
 用 `--studio --auto-eyes --ora` 可定位眼睑、复核瞳孔候选并导出 Krita 可编辑图层。自动定位需要另备两个小模型。[查看安装与验证](docs/STUDIO.md)。
 
+从[形体与上色指南](docs/FORM.md)可以尝试骨架和衣褶分析、发束跟踪及三种局部阴影。建议第一次用 `--studio --form-study --study-only` 只看分析图。
+
 ## 下载和运行
 
 | 版本 | 适合谁 |

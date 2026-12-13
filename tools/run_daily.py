@@ -40,6 +40,10 @@ def run_args(args):
         "part_guide": args.part_guide,
         "eye_boxes": args.eye_box,
         "auto_eyes": args.auto_eyes,
+        "form_analysis": args.form_study,
+        "form_guide": args.form_guide,
+        "auto_form": args.auto_form,
+        "shadow_style": args.shadow_style,
     }
     options = {k: v for k, v in options.items() if v is not None}
     if (options or args.ora) and not args.studio:
@@ -59,6 +63,22 @@ def arguments(parser):
     group = parser.add_argument_group("Local SVG repair (optional)")
     group.add_argument(
         "--studio", action="store_true", help="extract five maps and repair only local targets"
+    )
+    group.add_argument(
+        "--form-study",
+        action="store_true",
+        default=None,
+        help="analyse pose, folds, hair and shadow colours (requires pose model)",
+    )
+    plan = group.add_mutually_exclusive_group()
+    plan.add_argument(
+        "--form-guide", type=Path, help="trace approved shading paths from a source-bound JSON file"
+    )
+    plan.add_argument(
+        "--auto-form", action="store_true", default=None, help="try conservative automatic form strokes"
+    )
+    group.add_argument(
+        "--shadow-style", choices=("hybrid", "cel", "wash"), help="shape of the form wash, hybrid by default"
     )
     group.add_argument("--ora", action="store_true", help="also export result.ora for Krita")
     group.add_argument("--study-only", action="store_true", default=None, help="analyse without painting")

@@ -12,6 +12,8 @@ The experimental `--studio` source option estimates four paint layers and relati
 
 Use `--studio --auto-eyes --ora` to locate the eyelids, review pupil candidates and export editable layers for Krita. [Optional eye weights and usage](docs/STUDIO.en.md).
 
+The [form study guide](docs/FORM.en.md) covers joint uncertainty, cloth supports, hair tracks and three local shading styles. Start with `--studio --form-study --study-only` to inspect the analysis.
+
 ## Download and run
 
 | Edition | Use it when |
