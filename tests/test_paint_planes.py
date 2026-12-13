@@ -230,6 +230,22 @@ class DefectTests(unittest.TestCase):
         rgb = self.image.astype(np.float32) / 255.0
         return foreign_pigment.evidence(rgb, to_lab(rgb), self.ink, self.depth, self.ok, self.grid)
 
+    def test_hidden_colour_cannot_attach_a_stain_to_the_silhouette(self):
+        self.image[:] = [152, 48, 93]
+        self.image[self.mark] = [162, 102, 58]
+        self.ok[:, 170:] = False
+        first = self.detect()
+        self.assertEqual(len(first), 1)
+        for hidden in ([0, 0, 0], [15, 254, 95]):
+            self.image[~self.ok] = hidden
+            found = self.detect()
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0].box, first[0].box)
+            np.testing.assert_array_equal(found[0].mask(), first[0].mask())
+            np.testing.assert_array_equal(found[0].rgb, first[0].rgb)
+        self.ok[:, 166:] = False
+        self.assertFalse(self.detect())
+
     def test_flat_and_grayscale_preflight_are_empty_lists(self):
         # A flat stage or a grayscale underpainting may have no chromatic
         # components at all. Studio still counts and iterates the proposal list.

@@ -48,7 +48,15 @@ def evidence(rgb, lab, ink, depth, opaque, grid) -> list[Field]:
     if not opaque.any():
         return fields
     width = max(5, round(scale * 0.008))
-    offset = lab[..., 1:] - cv2.boxFilter(lab[..., 1:], -1, (2 * width + 1,) * 2)
+    # A hidden RGB value outside the silhouette has no pigment. Counting
+    # it can connect a small stain to the entire edge, splitting a lock
+    # before the ownership check. Keep the original ring and depth vetoes.
+    kernel = (2 * width + 1,) * 2
+    weight = np.float32(opaque)
+    count = cv2.boxFilter(weight, -1, kernel, normalize=False)
+    pigment = cv2.boxFilter(lab[..., 1:] * weight[..., None], -1, kernel, normalize=False)
+    offset = lab[..., 1:] - pigment / np.maximum(1, count[..., None])
+    del pigment, weight, count
     delta = cv2.magnitude(offset[..., 0], offset[..., 1])
     chroma = cv2.magnitude(lab[..., 1], lab[..., 2])
     core = opaque & (delta > 11.5) & ((chroma > 9) | (delta > 26)) & (lab[..., 0] > 29)
