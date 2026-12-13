@@ -6,6 +6,10 @@
 
 Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, inspect a region, and compare the results. The default renderer runs on your CPU and needs no API key. It neither trains a model nor generates new images from text.
 
+## Character and rendering studies
+
+Run `python scripts/character.py --help` for original-only proportion guides, local colour and light studies, detail guards, post-generation checks, layers and curve-based cleanup. The transfer workflow keeps character hue families separate from the reference's use of value and saturation. It exports guides for a separate generator. See [Character tools](docs/CHARACTER.en.md).
+
 ## Layer-first local repair
 
 The experimental `--studio` source option estimates four paint layers and relative depth, then maps parts onto a grid. Each crop gets 25% context on every side. Only masked SVG strokes reach the result. You can also study reference artwork and replay the exported corrections. See [setup and verification](docs/STUDIO.en.md). The v1.0.1 downloads below predate this option.

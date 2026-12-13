@@ -41,6 +41,15 @@ def parser():
             p.add_argument("--style", type=Path, required=True)
             p.add_argument("--strength", type=float, default=1.0)
             p.add_argument("--profile", choices=["reference", "gentle"], default="reference")
+    p = action("read-style", "在彩色原图上测量分区明暗、饱和度、线条、边缘和局部高彩", models=True)
+    arguments(p, "source", "output")
+    p = action("restyle", "保留角色和服饰色系，迁移参考明暗、对比度和饱和度，输出画法指导图")
+    arguments(p, "package", "character", "style", "output")
+    p.add_argument("--detail", type=float, default=0.55, help="单独导出的结构线图细节量，0 至 1")
+    p.add_argument("--tone-strength", type=float, default=0.98, help="明暗与饱和度的参考权重，0 至 1")
+    p.add_argument(
+        "--reserve", action="append", default=[], metavar="ID", help="单独保留原稿指定图层的取色，可重复"
+    )
     p = action("refit", "按已有观察重新读原始角色和原始参考图，一次采样调整几何")
     arguments(p, "package", "character", "style", "output")
     p.add_argument("--vision", type=Path)
@@ -55,6 +64,7 @@ def parser():
     arguments(p, "package")
     p = action("check", "对生成图重新定位、检查细节并导出保护蒙版", models=True)
     arguments(p, "package", "generated", "output")
+    p.add_argument("--brief", type=Path, help="关联 restyle 输出目录，重测各个材质的明暗和饱和度")
     p = action("review", "接收视觉复核模块的定位和关系判断，建立校正后的保护区")
     arguments(p, "generated", "audit", "verdict", "output")
     p = action("layers", "按视觉模型给出的层序分离可见像素和不可见范围假设")
@@ -69,6 +79,16 @@ def parser():
     p.add_argument("--registration", type=Path)
     p = action("restore", "按视觉蒙版从角色原稿直接取回细节，生成图坐标不变")
     arguments(p, "character", "generated", "verdict", "output")
+    p = action("balance", "按同类亮面和成组笔触校正画风迁移的明度、饱和度，避开保护区")
+    arguments(p, "generated", "brief", "audit", "output")
+    p.add_argument("--guard", type=Path, help="同一核对结果的 review 目录")
+    p.add_argument("--studio", type=Path, help="同图第十一轮 pass-1 目录")
+    p.add_argument("--study", type=Path, help="同一原始风格图的 read-style 复测目录")
+    p.add_argument("--strength", type=float, default=1.0)
+    p = action("ink", "沿内描线拟合三次贝塞尔，约束两侧覆盖变化，保留五官和图案")
+    arguments(p, "source", "output")
+    p.add_argument("--guard", type=Path)
+    p.add_argument("--amount", type=float, default=0.85)
     p = action("smooth", "根据透明轮廓对比贝塞尔与傅里叶方法，保护图案和细线")
     arguments(p, "source", "output")
     p.add_argument("--guard", type=Path, help="同图的 check 或 review 输出目录")
@@ -112,6 +132,18 @@ def run(a):
     if cmd == "verify":
         info = package.verify(a.package)
         return {"source": info["source_sha256"], "cutouts": info["cutouts"], "colors": info["colors"]}
+    if cmd == "read-style":
+        from character_kit.paint_reading import analyze
+
+        return analyze(a.source, a.output, a.models)
+    if cmd == "restyle":
+        from character_kit.restyle import make
+
+        rec = make(a.package, a.character, a.style, a.output, a.detail, a.tone_strength, a.reserve)
+        return {
+            k: rec[k]
+            for k in ("references", "profile", "protect_colour", "protect_shadow_style", "colour_families")
+        }
     if cmd == "refit":
         from character_kit.native import export
 
@@ -131,7 +163,7 @@ def run(a):
     if cmd == "check":
         from character_kit.audit import compare
 
-        return compare(a.package, a.generated, a.output, a.models)
+        return compare(a.package, a.generated, a.output, a.models, a.brief)
     if cmd == "review":
         from character_kit.audit import confirm
 
@@ -158,6 +190,14 @@ def run(a):
         from character_kit.repair import restore_original
 
         return restore_original(a.character, a.generated, a.verdict, a.output)
+    if cmd == "balance":
+        from character_kit.retouch import balance
+
+        return balance(a.generated, a.brief, a.audit, a.output, a.guard, a.studio, a.strength, a.study)
+    if cmd == "ink":
+        from character_kit.ink import clean
+
+        return clean(a.source, a.output, a.guard, a.amount)
     if cmd == "smooth":
         from character_kit.antialias import antialias
 

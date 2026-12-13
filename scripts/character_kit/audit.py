@@ -116,13 +116,17 @@ def locate(item, part, source, obs, feature, transfer):
     }
 
 
-def compare(package, source, out, models):
-    from . import protection
+def compare(package, source, out, models, brief=None):
+    from . import paint_reading, protection, tone
 
     package, out = Path(package), Path(out)
     ori = verify(package)
     request = read(package / "generation.json")
     mode = request["mode"]
+    if brief is not None:
+        from .restyle import verify_brief
+
+        request = verify_brief(brief, request)
     colour, shadow = protection.validate_mode(
         mode, request["protect_colour"], request["protect_shadow_style"]
     )
@@ -144,6 +148,17 @@ def compare(package, source, out, models):
         colour=colour,
         shadow=shadow,
     )
+    identity = tone.identity(
+        tone.describe(reference_pixels, reference_labels), tone.describe(raw, maps["labels"])
+    )
+    write(out / "identity.json", identity)
+    paint = None
+    if brief is not None:
+        paint, _, _ = paint_reading.study(
+            master, raw, maps["labels"], info, maps["depth"], out / "appearance"
+        )
+        ref = read(Path(brief) / "reference/reading.json")
+        write(out / "paint-comparison.json", paint_reading.differences(ref, paint))
     write(out / "protection.json", guards)
     transfer = alignment(package, ori, info)
     with Image.open(original / "guide.png") as im:
@@ -243,6 +258,9 @@ def compare(package, source, out, models):
         "protect_colour": colour,
         "protect_shadow_style": shadow,
         "paint_veto": guards["requires_review"],
+        "identity_review": identity["review"],
+        "appearance_sha256": digest(out / "appearance/reading.json") if paint else None,
+        "brief_sha256": digest(Path(brief) / "generation.json") if brief else None,
         "metric_order": ["character", "target", "output"],
         "measurements": metrics,
         "material_checks": shade,
@@ -282,9 +300,71 @@ def confirm(source, audit, review, output):
         if not (0 <= x < r <= w and 0 <= y < b <= h):
             raise ValueError("Invalid location")
         rows[key]["visual"] = note
-        if note["state"] != "missing":
+        if not isinstance(note.get("lock", True), bool):
+            raise TypeError("Use a boolean for a review lock")
+        if note["state"] != "missing" and note.get("lock", True):
             mask[y:b, x:r] |= im[y:b, x:r, 3] >= 24
     output.mkdir(exist_ok=False, parents=True)
+    # Boxes around loops can include the skin visible through them. Allow
+    # explicit visual reclassification only on independently measured,
+    # opaque arm interiors. The stroke, hand and strap guards remain.
+    released = np.zeros_like(mask)
+    windows = observed.get("exposed_arm", [])
+    if windows:
+        from .paint_reading import ROLE
+        from .pieces import poly
+        from .surfaces import ID
+
+        base = audit / "appearance"
+        if report.get("mode") != "transfer" or digest(base / "reading.json") != report.get(
+            "appearance_sha256"
+        ):
+            raise ValueError("An exposed arm needs matching transfer measurements")
+        ref = read(base / "reading.json")
+        for key in ("surfaces.png", "roles.png"):
+            if digest(base / key) != ref["files"][key]:
+                raise ValueError("Modified surface mask")
+        with Image.open(base / "surfaces.png") as chart, Image.open(base / "roles.png") as bands:
+            region = (np.asarray(chart) == ID["arm"]) & np.isin(
+                np.asarray(bands), [ROLE["light"], ROLE["modelled"]]
+            )
+        region = cv2.resize(np.uint8(region), (w, h), interpolation=cv2.INTER_NEAREST_EXACT)
+        safe = cv2.erode(region, np.ones((3, 3), np.uint8)) > 0
+        for entry in windows:
+            pts = np.asarray(entry["polygon"], float)
+            if (
+                pts.ndim != 2
+                or pts.shape[1] != 2
+                or len(pts) < 3
+                or not np.isfinite(pts).all()
+                or np.any(pts < 0)
+                or np.any(pts >= [w, h])
+            ):
+                raise ValueError("Invalid arm polygon")
+            key = entry["through"]
+            if key not in seen or rows[key].get("feature_class") != "sheer":
+                raise ValueError("The arm opening must belong to a reviewed sheer loop")
+            l, t, r, b = rows[key]["visual"]["box"]
+            window = poly(mask.shape, pts)
+            if not window[t:b, l:r].any():
+                raise ValueError("Opening away from the specified loop")
+            allowed = np.zeros_like(mask)
+            allowed[max(0, t - 20) : min(h, b + 20), l:r] = True
+            released |= mask & safe & window & allowed & (im[:, :, 3] >= 240)
+        for note in observed["regions"]:
+            if rows[note["id"]].get("feature_class") in (
+                "eye",
+                "jewel",
+                "hand",
+                "diamond",
+                "pattern",
+                "band",
+                "ears",
+            ):
+                l, t, r, b = note["box"]
+                released[t:b, l:r] = False
+        save(output / "confirmed_exposed_arm.png", released)
+        mask &= ~released
     # Bind the verified interior. Low-alpha fringe is handled only by the
     # anti-alias pass using its own topology and distance tests.
     mask &= im[:, :, 3] >= 16
@@ -295,6 +375,10 @@ def confirm(source, audit, review, output):
         "guard_sha256": digest(output / "protect.png"),
         "manually_localized": len(seen),
         "observations_sha256": digest(review),
+        "automatic_guard_sha256": report["guard_sha256"],
+        "exposed_arm_pixels": int(released.sum()),
+        "exposed_arm_sha256": digest(output / "confirmed_exposed_arm.png") if windows else None,
+        "audit_sha256": digest(audit / "report.json"),
         "pending": [
             key
             for key, item in rows.items()

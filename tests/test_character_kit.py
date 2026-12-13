@@ -37,6 +37,12 @@ class ArtTests(unittest.TestCase):
     def path(self, name):
         return self.d / name
 
+    def test_unannotated_transfer_has_no_rigid_pins(self):
+        grid = np.meshgrid(np.arange(9), np.arange(12))
+        result, pins = rigid_details(grid, {"source_sha256": digest(self.source)})
+        self.assertEqual(pins, [])
+        np.testing.assert_array_equal(result, grid)
+
     def spec(self):
         return {
             "source_sha256": digest(self.source),

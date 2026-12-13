@@ -4,6 +4,8 @@
 
 Open the extracted project root in Codex and ask the assistant to read this guide and the [usage guide](../../docs/USAGE.en.md). The Python renderer works locally without an image-generation service.
 
+For character illustration, run `protect` before generation to capture the palette, lighting, face and costume. Use `transfer` and `restyle` only for an explicit style request. Recompute geometry from the character original. Keep the hair and eye colour families, costume and object order unless the user asks for a redesign. Inspect the original colour reference, material regions and actual guides before generation. Re-detect the output with `check` and review candidate marks before painting. Global averages alone cannot establish a match. See [Character tools](../../docs/CHARACTER.en.md).
+
 1. Identify the original input and any supplied final image. Feed the original to the renderer.
 2. Install `requirements.txt` with the interpreter you will use. Try `python adapters/codex/run.py examples/momo.png runs/codex-first`. Choose a new output folder.
 3. Open `pass-1/result.png` and show both full figures at the same height. Inspect facial contours, hair locks, material edges, light-colored icons, and overlap shadows.

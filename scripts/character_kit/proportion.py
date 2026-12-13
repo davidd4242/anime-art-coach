@@ -494,7 +494,7 @@ def rigid_details(grid, annotations):
     xx, yy = (p.copy() for p in grid)
     h, w = xx.shape
     records = []
-    if not annotations:
+    if not annotations or not annotations.get("rigid"):
         return grid, records
     factor = np.array([w, h]) / annotations["size"]
     for pin in annotations.get("rigid", []):
