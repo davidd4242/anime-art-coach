@@ -16,7 +16,7 @@ The [form study guide](docs/FORM.en.md) covers joint uncertainty, cloth supports
 
 Use [local pigment repair](docs/COLOUR.en.md) with `--studio --colour-only --ora` to distinguish pale hair from glints, remove stray pigment and preserve the lighting. See `pass-1/paint/` for independent pigment, shadow, glint and warm-edge layers and the reasons for local edits.
 
-The current automatic checkpoint is `studio-svg-10`. It isolates hidden RGB during analysis, preserves source alpha and checks faint stains against two separate sample rings. Grouped reflections and matching hair accents have additional safeguards. See the [inspection guide](docs/COLOUR.en.md).
+The automatic repair checkpoint is `studio-svg-11`. It resolves strand direction and occlusion before sampling a continuous dye zone. See the [inspection guide](docs/COLOUR.en.md) for donor positions and write decisions.
 
 The new [automatic paint guide](docs/AUTOPAINT.en.md) covers `--studio --auto-paint --ora`. It infers pose, garment supports and hair overlap from one source and exports separate correction groups. Add `--study-only` for analysis alone.
 

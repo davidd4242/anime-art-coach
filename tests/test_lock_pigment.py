@@ -1,0 +1,173 @@
+"""Source-independent controls for directional sampling and region boundaries."""
+
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import foreign_pigment as fp
+import lock_pigment as lp
+import pigment_review
+from colorfix import from_lab
+from studio_grid import Grid
+
+
+def trial(kind="plain", horizontal=False, inter=False):
+    h, w = 140, 90
+    y = np.indices((h, w))[0]
+    l = np.full((h, w, 3), [63, 48, 12], np.float32)
+    l[:, :, 1] += (y - 70) * 0.047
+    if kind != "plain":
+        l[67:74, 40:47] += [-2, -8, 5]
+    locks = np.ones((h, w), np.uint16)
+    ids = locks.copy()
+    roles = np.full_like(locks, 3)
+    ink = np.zeros_like(y, dtype=np.float32)
+    depth = ink.copy()
+    flags = np.zeros_like(roles)
+    div = ink > 0
+    if kind == "across":
+        locks[:, 46:] = 2
+    if kind == "gap":
+        div[73:75, :] = True
+    if kind == "repeat":
+        l[81:88, 40:47] += [-2, -8, 5]
+    if kind == "glint":
+        roles[67:74, 40:47] = 2
+    if kind == "light":
+        l[67:74, 40:47, 0] += 5
+    if kind == "shadow":
+        l[75:, :, 0] -= 20
+    if kind == "ink":
+        ink[63:67, :] = 0.3
+    if kind == "depth":
+        depth[73:] = 0.1
+    if kind == "line":
+        l[44:84, 40:47] = [61, 38, 17]
+    if kind == "pattern":
+        flags[67:74, 40:47] = 2
+    if kind == "transparent":
+        locks[73:] = 0
+    if horizontal:
+        l = l.transpose(1, 0, 2).copy()
+        locks, ids, roles, ink, depth, flags, div = [
+            s.T.copy() for s in (locks, ids, roles, ink, depth, flags, div)
+        ]
+    record = {
+        "id": 1,
+        "part_id": 1,
+        "part": "hair",
+        "scan_axis": "x" if horizontal else "y",
+        "axis": ([[0, 43], [139, 43]] if horizontal else [[43, 0], [43, 139]]),
+        "median_width": 45,
+        "interlaced": inter,
+    }
+    return lp.inspect(
+        from_lab(l),
+        l,
+        ids,
+        locks,
+        [record],
+        [],
+        div,
+        roles,
+        ink,
+        locks > 0,
+        depth,
+        Grid(*locks.shape[::-1]),
+        flags,
+    )
+
+
+class LockSamplingTests(unittest.TestCase):
+    def test_opposed_donors_are_disjoint_and_owned(self):
+        for direction in [True, False]:
+            fields, zones, proof = trial("dot", direction)
+            self.assertEqual(len(fields), 1)
+            mark = fields[0]
+            sample = proof[0]
+            self.assertFalse(mark.info["review_only"])
+            self.assertEqual(mark.info["detector"], "lock_wash")
+            self.assertFalse(fp.for_reference(mark.info))
+            self.assertEqual(mark.info["tangent"], [1.0, 0.0] if direction else [0.0, 1.0])
+            self.assertGreaterEqual(min(sample["opposed_samples"]), 4)
+            self.assertFalse(set(map(tuple, sample["fit_xy"])) & set(map(tuple, sample["test_xy"])))
+            for group in (sample["fit_xy"], sample["test_xy"]):
+                x, y = np.asarray(group).T
+                self.assertTrue(np.all(zones[y, x] == mark.info["dye_zone"]))
+            status = pigment_review.decide(
+                mark.action, mark.info, {"glint_fraction": 0, "edge_fraction": 0}, np.zeros(3)
+            )
+            self.assertEqual(status[0], "repair")
+
+    def test_reflection_ink_depth_and_shadows_block_write(self):
+        for kind in ("plain", "gap", "glint", "ink", "depth", "shadow", "line", "pattern", "transparent"):
+            with self.subTest(kind=kind):
+                fields, _, _ = trial(kind)
+                self.assertFalse(fields)
+
+    def test_another_track_never_supplies_a_sample(self):
+        fields, _, proof = trial("across")
+        for sample in proof:
+            for x, _ in sample["fit_xy"] + sample["test_xy"]:
+                self.assertLess(x, 46)
+        for f in fields:
+            self.assertLessEqual(f.box[2], 46)
+
+    def test_interlaced_lock_is_measurable_but_not_writable(self):
+        fields, zones, _ = trial("dot", inter=True)
+        self.assertEqual(len(fields), 1)
+        record = fields[0]
+        self.assertTrue(record.info["review_only"])
+        report = []
+        out = fp.assign(
+            fields,
+            np.ones_like(zones),
+            {1: "hair"},
+            zones > 0,
+            np.zeros_like(zones),
+            report=report,
+            separators=zones > 0,
+        )
+        self.assertEqual(len(out), 0)
+        self.assertEqual(report[0]["reason"], "protected_boundary")
+        self.assertEqual(report[0]["detector"], "lock_wash")
+        self.assertFalse(fp.analysis_fields(fields))
+
+    def test_recurring_and_light_tints(self):
+        for kind, decision in [("light", "review"), ("repeat", "keep")]:
+            fields, _, _ = trial(kind)
+            self.assertTrue(fields)
+            for f in fields:
+                self.assertTrue(f.info["review_only"])
+                self.assertEqual(pigment_review.decide(f.action, f.info, {}, np.zeros(3))[0], decision)
+
+    def test_occluded_bank_in_same_connected_component_is_not_visible(self):
+        visible = np.ones((26, 36), bool)
+        visible[5:19, 16] = False
+        island = np.zeros_like(visible)
+        island[12:15, 5:8] = True
+        probes = np.zeros_like(visible)
+        probes[13, 26] = True
+        probes[13, 1] = True
+        donors = lp._visible_donors(visible, island, probes)
+        self.assertTrue(donors[13, 1])
+        self.assertFalse(donors[13, 26])
+
+    def test_touching_pixels_split_on_actual_value_or_depth_discontinuity(self):
+        shape = (23, 40)
+        mask = np.ones(shape, bool)
+        depth = np.zeros(shape, np.float32)
+        lab = np.zeros((*shape, 3), np.float32)
+        lab[:, 13:, 0] = 18
+        depth[:, 26:] = 0.12
+        blocks, count = lp._zones(mask, lab, depth)
+        self.assertEqual(count, 3)
+        self.assertEqual(len(set(blocks[8, [4, 20, 35]])), 3)
+        self.assertFalse(blocks[:, [12, 13, 25, 26]].any())
+
+
+if __name__ == "__main__":
+    unittest.main()

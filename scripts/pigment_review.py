@@ -80,6 +80,12 @@ def decide(action, record, fields, now):
     if action == "inner_lock":
         return "repair", "occluded_inset_" + record["mode"]
     if action == "foreign_pigment":
+        if record.get("detector") == "lock_wash":
+            if record.get("repeated"):
+                return "keep", "matching_lock_accents"
+            if record["review_only"] or fields["glint_fraction"] > 0.15 or fields["edge_fraction"] > 0.15:
+                return "review", "uncertain_lock_colour"
+            return "repair", "opposed_lock_samples"
         if record.get("review_only"):
             return "review", "unconfirmed_local_colour"
         if record.get("detector") == "two_rings":

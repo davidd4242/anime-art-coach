@@ -25,6 +25,7 @@ import hair_islands
 import hair_material
 import illustration_models
 import local_colour
+import lock_pigment
 import numpy as np
 import paint_planes
 import pigment_edge
@@ -475,6 +476,26 @@ def run(
                 screen=stack.highlight.max(2),
                 face_windows=paint_planes.eye_margins(opaque & visible & eye_guard, studies_of_eyes),
             )
+            lock_marks, dye_zones, dye_samples = lock_pigment.inspect(
+                src,
+                lab,
+                ids,
+                lock_ids,
+                tracks,
+                surface[0],
+                surface[1],
+                roles,
+                original_ink,
+                read_area,
+                depth,
+                grid,
+                planes.strokes,
+                stains,
+            )
+            stains.extend(lock_marks)
+            parsing["isolated_colour_candidates"] = len(stains)
+            parsing["dye_zones"] = int(dye_zones.max())
+            parsing["lock_colour_candidates"] = len(lock_marks)
             colour_jobs, colour_allowed, colour_info = local_colour.plan(
                 src,
                 ids,
@@ -516,6 +537,9 @@ def run(
             parsing["line_reassigned_pixels"] = hair_material.regroup(stack, roles, conflicts)
             destination = directory / "paint"
             destination.mkdir()
+            Image.fromarray(dye_zones).save(destination / "dye_zone_id.png")
+            write_json(destination / "dye_samples.json", dye_samples)
+            del dye_zones
             if not colour_only:
                 material_summary = paint_planes.export(
                     destination, stack, planes, parts, state, conflicts, roles, preview
@@ -686,7 +710,7 @@ def run(
         "seconds": round(time.perf_counter() - start, 2),
     }
     if auto_paint:
-        report["checkpoint"] = "studio-svg-10"
+        report["checkpoint"] = "studio-svg-11"
         report["paint"] = material_summary
         report["params"]["auto_paint"] = True
         if colour_only:

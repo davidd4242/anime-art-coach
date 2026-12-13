@@ -288,9 +288,17 @@ def _islands(fields, core, rgb, lab, ink, depth, opaque, grid, width, used, *, w
             used[slices(candidate.box)] |= candidate.mask()
 
 
+def needs_track(info):
+    return info.get("detector") == "two_rings" and np.linalg.norm(info["reference_lab"][1:]) >= 21
+
+
+def for_reference(info):
+    return not info.get("review_only", False) and info.get("detector") != "lock_wash"
+
+
 def analysis_fields(fields):
     """Review candidates cannot reshape the very surfaces used to assess them."""
-    return [c for c in fields if not c.info.get("review_only", False)]
+    return [c for c in fields if for_reference(c.info)]
 
 
 def for_locks(rgb, fields):
@@ -323,6 +331,7 @@ def for_parsing(plate, fields):
 def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
     """Confirm ownership after parsing. An anonymous proposal grants no write access."""
     result = []
+    claimed = np.zeros_like(allowed, bool)
     for index, c in enumerate(fields, 1):
         sl = slices(c.box)
         hit = c.mask()
@@ -334,9 +343,14 @@ def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
         boundary = int(np.count_nonzero(separators[sl] & hit)) if separators is not None else 0
         if len(parts) != 1 or names.get(part) not in ("hair", "leg", "arm", "sleeve"):
             reason = "material_not_confirmed"
+        elif names.get(part) == "hair" and (
+            needs_track(c.info)
+            or (c.info.get("detector") == "two_rings" and np.mean(roles[sl][hit] == hair_material.DYE) > 0.4)
+        ):
+            reason = "requires_lock_sampling"
         elif boundary:
             reason = "protected_boundary"
-        elif not allowed[sl][hit].all():
+        elif not allowed[sl][hit].all() or claimed[sl][hit].any():
             reason = "overlap_or_protection"
         elif np.mean(ids[halo] == part) < 0.95:
             reason = "insufficient_surround"
@@ -344,6 +358,7 @@ def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
             reason = "near_grouped_glint"
         else:
             reason = "passed_for_review"
+            claimed[sl] |= hit
             result.append(
                 replace(c, part_id=part, info=dict(c.info, material=names[part], preflight_id=index))
             )
@@ -358,6 +373,7 @@ def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
                     "boundary_pixels": boundary,
                     "reason": reason,
                     "detector": c.info.get("detector", "saturated"),
+                    "used_for_parsing": for_reference(c.info),
                     "review_only": bool(c.info.get("review_only")),
                     **{
                         key: c.info[key]
@@ -369,6 +385,13 @@ def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
                             "weakest_sector",
                             "contrast_to_noise",
                             "delta_L",
+                            "sample_id",
+                            "lock",
+                            "dye_zone",
+                            "interlaced",
+                            "opposed_samples",
+                            "tangent",
+                            "repeated",
                         )
                         if key in c.info
                     },

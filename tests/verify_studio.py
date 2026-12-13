@@ -121,13 +121,14 @@ def verify_automatic(folder, report, ids, changed, parts, original):
         "studio-svg-8",
         "studio-svg-9",
         "studio-svg-10",
+        "studio-svg-11",
     )
     if targeted:
         from colour_field import ACTIONS
 
         kinds += (
             ACTIONS
-            if report["checkpoint"] in ("studio-svg-8", "studio-svg-9", "studio-svg-10")
+            if report["checkpoint"] in ("studio-svg-8", "studio-svg-9", "studio-svg-10", "studio-svg-11")
             else ACTIONS[:7]
             if report["checkpoint"] in ("studio-svg-6", "studio-svg-7")
             else ACTIONS[:6]
@@ -153,7 +154,7 @@ def verify_automatic(folder, report, ids, changed, parts, original):
         if targeted
         else np.zeros_like(changed)
     )
-    if report["checkpoint"] in ("studio-svg-8", "studio-svg-9", "studio-svg-10"):
+    if report["checkpoint"] in ("studio-svg-8", "studio-svg-9", "studio-svg-10", "studio-svg-11"):
         # Native pigment tests can resolve a coarse lock or separator
         # label. Require unambiguous ownership below for each such mark.
         on_edge |= np.isin(
@@ -225,9 +226,17 @@ def verify_automatic(folder, report, ids, changed, parts, original):
             assert names[part] == "leg" and rec["zone"] in ("knee", "thigh")
         elif rec["action"] == "foreign_pigment":
             assert names[part] in ("hair", "leg", "arm", "sleeve")
-            assert rec["ring_samples"] >= 24 and rec["surface_residual_p91"] <= 2.6
-            if rec.get("detector") == "two_rings":
-                assert report["checkpoint"] == "studio-svg-10"
+            if rec.get("detector") == "lock_wash":
+                assert report["checkpoint"] == "studio-svg-11"
+                assert not rec["review_only"] and not rec["interlaced"] and rec["chroma_gap"] >= 6.5
+                assert min(rec["opposed_samples"]) >= 4 and rec["contrast_to_noise"] >= 3.15
+                assert (locks[sl][mask] == rec["lock"]).all()
+                zones = png(folder / "paint/dye_zone_id.png")
+                assert (zones[sl][mask] == rec["dye_zone"]).all()
+                assert not (blocked[sl][mask]).any()
+            elif rec.get("detector") == "two_rings":
+                assert rec["surface_residual_p91"] <= 2.6
+                assert report["checkpoint"] in ("studio-svg-10", "studio-svg-11")
                 assert not rec["review_only"] and rec["outer_samples"] >= 24 and rec["chroma_gap"] >= 7
                 assert (
                     rec["outer_error"] <= 2.5
@@ -236,6 +245,7 @@ def verify_automatic(folder, report, ids, changed, parts, original):
                 )
                 assert rec["contrast_to_noise"] >= 4
             else:
+                assert rec["ring_samples"] >= 24 and rec["surface_residual_p91"] <= 2.6
                 assert rec["chroma_gap"] >= 14.5
         elif rec["action"] in ("taper_dye", "inner_lock", "pale_stain", "cross_residue"):
             assert names[part] == "hair" and not np.any(roles[sl][mask] == 2)
@@ -329,7 +339,7 @@ def verify_paint(folder, report, original, result, changed, ids):
         assert observed.shape == ids.shape and not observed[~used].any()
         assert (observed >= 128).sum() == summary[k]
     roles = png(folder / "form/hair_material_id.png")
-    if report["checkpoint"] in ("studio-svg-9", "studio-svg-10"):
+    if report["checkpoint"] in ("studio-svg-9", "studio-svg-10", "studio-svg-11"):
         flags = png(d / "stroke_flags.png")
         assert flags.shape == ids.shape and flags.dtype == np.uint8 and flags.max() < 8
         # A saturated drawing on a pale base can be outside the flat
@@ -350,13 +360,33 @@ def verify_paint(folder, report, original, result, changed, ids):
     reference = read("preflight")
     assert len(reference) == report["parsing"]["isolated_colour_candidates"]
     assert (
-        sum(row["area"] for row in reference if not row.get("review_only"))
+        sum(row["area"] for row in reference if row.get("used_for_parsing", not row.get("review_only")))
         == report["parsing"]["analysis_only_reference_pixels"]
     )
+    if report["checkpoint"] == "studio-svg-11":
+        zones = png(d / "dye_zone_id.png")
+        locks = png(folder / "form/lock_id.png")
+        dividers = png(folder / "form/dividers.png")
+        samples = read("dye_samples")
+        assert zones.shape == locks.shape and int(zones.max()) == report["parsing"]["dye_zones"]
+        assert not zones[dividers | (locks == 0) | (roles == 1) | (roles == 2)].any()
+        local = [q for q in reference if q["detector"] == "lock_wash"]
+        assert len(samples) == len(local) == report["parsing"]["lock_colour_candidates"]
+        for row in local:
+            rec = samples[row["sample_id"] - 1]
+            assert row["lock"] == rec["lock"] and not row["used_for_parsing"]
+            assert rec["box"] == row["box"] and rec["dye_zone"] == row["dye_zone"]
+            assert not set(map(tuple, rec["fit_xy"])).intersection(map(tuple, rec["test_xy"]))
+            assert abs(np.linalg.norm(rec["tangent"]) - 1) < 0.001
+            for key, number in [("fit_xy", "ring_samples"), ("test_xy", "outer_samples")]:
+                x, y = np.asarray(rec[key], int).T
+                assert len(x) == row[number] and np.all(locks[y, x] == row["lock"])
+                assert np.all(zones[y, x] == row["dye_zone"]) and row["dye_zone"] > 0
+                assert (original[y, x, 3] >= 245).all()
     decisions = read("decisions")
     assigned = {r["id"] for r in reference if r["reason"] == "passed_for_review"}
     assert assigned == {r["preflight_id"] for r in decisions if r["action"] == "foreign_pigment"}
-    if report["checkpoint"] == "studio-svg-10":
+    if report["checkpoint"] in ("studio-svg-10", "studio-svg-11"):
         proposals = [r for r in decisions if r["action"] == "foreign_pigment"]
         changes = [r for r in report["patches"] if r["action"] == "foreign_pigment"]
         verdicts = {r["preflight_id"]: r for r in proposals}
@@ -368,7 +398,7 @@ def verify_paint(folder, report, original, result, changed, ids):
             code = row["id"]
             patch = rendered.get(code, {})
             verdict = verdicts.get(code, {})
-            assert row["detector"] in ("two_rings", "saturated")
+            assert row["detector"] in ("two_rings", "saturated", "lock_wash")
             if row["detector"] == "two_rings":
                 assert row["outer_samples"] >= 24 and row["ring_samples"] >= 24
                 assert 0 <= row["weakest_sector"] <= row["outer_coverage"] <= 1
@@ -447,6 +477,7 @@ def verify(source, folder):
         "studio-svg-8",
         "studio-svg-9",
         "studio-svg-10",
+        "studio-svg-11",
     ):
         verify_paint(folder, report, original, result, changed, ids)
     depth = png(folder / "original_layers/layer_depth.png")
@@ -498,7 +529,8 @@ def verify(source, folder):
                 assert 0 <= fit["fit_p95"] <= 0.43 and fit["fit_p95"] <= fit["maximum_error"] <= 0.93
         brush = render(svg)
         if (
-            report.get("checkpoint") in ("studio-svg-7", "studio-svg-8", "studio-svg-9", "studio-svg-10")
+            report.get("checkpoint")
+            in ("studio-svg-7", "studio-svg-8", "studio-svg-9", "studio-svg-10", "studio-svg-11")
             or "vector" in patch
         ):
             paths = re.findall(r' d="([^"]+)"', svg)

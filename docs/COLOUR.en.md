@@ -28,9 +28,17 @@ On flat artwork, one material label may span multiple pieces. The reader samples
 
 In Krita hide the final group and show the separate paint group. The bottom-to-top stack is `base.png`, `multiply.png` (multiply), `light_paint.png`, `edge_paint.png`, and `ink.png` (normal). Apply source alpha to the whole group once. In colour-only mode `original_marks.png` restores pre-repair pixels above the ink. Hide this layer to inspect the cleaned plate. In full-paint mode the study stack represents the source. Small quantization differences are expected when recomposing the estimated 8-bit layers. Keep the older screen-based stack separate.
 
+## Version 11 checks
+
+The automatic checkpoint is `studio-svg-11`. An initial global scan can help parsing. After resolving the lock axes and order, weak dye proposals are measured again on the source. The local fit uses opposite ends of the same track and an independent test band. Ink, lightness or depth steps, non-continuous contacts, pale bases and grouped highlights limit the donors. An interlaced track may yield evidence while remaining protected.
+
+* In `paint/dye_zone_id.png`, every nonzero 16-bit value is a connected sampling zone. Track and zone identifiers are local to one run.
+* In `paint/dye_samples.json`, check the tangent, lightness band, neighbouring contacts and the two disjoint coordinate sets `fit_xy` and `test_xy`. Use `sample_id` to find `lock_wash` in `paint/preflight.json`. The separate global verdict `requires_lock_sampling` grants no permission to paint.
+* `outer_error` uses the 70th percentile in the local lock fit. Ordinary two-ring proposals use the 75th percentile. `tests/verify_studio.py` checks donor and patch ownership. Confirm actual writes under `foreign_pigment`, including the final SVG opacity.
+
 ## Version 10 checks
 
-The automatic checkpoint is `studio-svg-10`. Use the original full-resolution illustration with `--studio --colour-only --ora`. There is no dependency on reference collections, layered source files or masks from a previous run.
+The previous checkpoint was `studio-svg-10`. Use the original full-resolution illustration with `--studio --colour-only --ora`. There is no dependency on reference collections, layered source files or masks from a previous run.
 
 * The analysis copy ignores RGB only where alpha is zero. The source retains straight colour under partial coverage and the master retains all hidden values. The layer pass continues to extend visible edge colours. Fork samples must remain on contiguous visible hair on both sides. To check independence, change only fully transparent RGB and compare the visible output, the masks and the form data. Expect distinct input hashes.
 * After the saturated pass, the detector fits a local base gradient on an inner ring and checks its predictions in eight sectors of a separate outer ring. Uncertain initial estimates cannot affect the parsing plate. Material ownership, motifs, highlights and warm rims can still veto a correction. Edge hardness alone cannot justify a repair.
