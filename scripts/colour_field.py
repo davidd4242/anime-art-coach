@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import cv2
+import flow_brush
+import flow_spline
 import numpy as np
 from colorfix import from_lab
 from svg_curves import coverage, outline
@@ -18,6 +20,10 @@ ACTIONS = (
     "hair_underlay",
     "hair_line",
     "foreign_pigment",
+    "taper_dye",
+    "pale_stain",
+    "inner_lock",
+    "cross_residue",
 )
 
 
@@ -66,6 +72,13 @@ def patches(
     mask = (strength > 0) & np.any(edited != original, axis=2)
     if not mask.any():
         return
+    if action in ("shadow_tint", "shadow_gap"):
+        # Do not chase weak islands detached from the main chromatic error.
+        change = np.max(np.abs(edited.astype(np.int16) - original), axis=2)
+        strong = mask & (change >= 10)
+        if strong.any():
+            distance = cv2.distanceTransform(np.uint8(~strong), cv2.DIST_L2, 5)
+            mask &= (distance <= 2.65) | (change >= 9)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (radius * 2 + 1,) * 2)
     n, cc, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(np.uint8(mask), kernel))
     for i in range(1, n):
@@ -106,14 +119,15 @@ def _row(key, x, rgb, defs):
     return f"url(#p{key})"
 
 
-def _island(mask, colours, origin, number):
+def _island(mask, colours, origin, number, path=None):
     """Shade a cubic silhouette with two continuous axes of interpolation.
 
     Each row is a linear gradient. Between its predecessor's pixel centre
     and its own centre it fades in over that row. The stops survive at 1:1
     and the transition is continuous when the vector file is enlarged.
     """
-    path = outline(mask)
+    if path is None:
+        path = outline(mask)
     l, t = origin
     values = colours[mask]
     if np.all(values == values[0]):
@@ -148,7 +162,7 @@ def _island(mask, colours, origin, number):
     )
 
 
-def _field(mask, colours, origin):
+def _field(mask, colours, origin, *, geometry=None):
     """Fit each connected island independently, even inside a shared crop."""
     l, t = origin
     count, labels, stats, _ = cv2.connectedComponentsWithStats(np.uint8(mask))
@@ -156,7 +170,43 @@ def _field(mask, colours, origin):
     for i in range(1, count):
         x, y, w, h = (int(v) for v in stats[i, :4])
         sl = np.s_[y : y + h, x : x + w]
-        islands.append(_island(labels[sl] == i, colours[sl], (l + x, t + y), i))
+        part = labels[sl] == i
+        placed = (l + x, t + y)
+        if geometry is not None and int(stats[i, 4]) >= 24:
+            # Extrapolate only the carrier, underneath the fixed permission
+            # mask. Bounds-check it against every other island in this crop.
+            pad = 7
+            target = np.pad(part, pad)
+            anchor = np.array([x - pad, y - pad])
+            axis = geometry["axis"]
+            fitted = flow_brush.fit_mask(
+                target, None if axis is None else axis - anchor, shared=geometry["inset"]
+            )
+            if fitted is not None:
+                path, alpha = fitted
+                neighbors = np.pad(mask, pad)[y : y + h + 2 * pad, x : x + w + 2 * pad] & ~target
+                if not np.any((alpha > 0) & neighbors) or np.count_nonzero((alpha > 0) & neighbors) <= max(
+                    6, 0.02 * part.sum()
+                ):
+                    _, index = cv2.distanceTransformWithLabels(
+                        np.uint8(~target), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+                    )
+                    palette = np.zeros((int(index.max()) + 1, 3), np.uint8)
+                    palette[index[target]] = colours[sl][part]
+                    support = cv2.dilate(np.uint8(alpha > 0), np.ones((3, 3), np.uint8)) > 0
+                    coat = palette[index]
+                    if np.any((alpha > 0) & neighbors):
+                        # Where two supporting envelopes approach, each one
+                        # carries the exact registered samples of the other.
+                        local = np.pad(colours, ((pad, pad), (pad, pad), (0, 0)))[
+                            y : y + h + 2 * pad, x : x + w + 2 * pad
+                        ]
+                        coat[neighbors] = local[neighbors]
+                    islands.append(_island(support, coat, (l + x - pad, t + y - pad), i, path))
+                    geometry["pixels"] += int(part.sum())
+                    geometry["islands"] += 1
+                    continue
+        islands.append(_island(part, colours[sl], placed, i))
     return "".join(islands)
 
 
@@ -183,6 +233,139 @@ def _underpaint(mask, colours, origin):
     return _field(support, palette[index], (origin[0] - 1, origin[1] - 1)), 1
 
 
+def _longitudinal(patch, selection, chosen, local):
+    """Solve the clean longitudinal pigment and its opacity separately.
+
+    Preserve local shading by projecting the requested colour change onto
+    the fitted stroke. The colour of an antialiased line is not a paint stop.
+    """
+    l, t, r, b = local
+    axis = flow_brush.axis_in_crop(selection.info, (selection.box[0] - l, selection.box[1] - t))
+    if axis is None or np.count_nonzero(chosen) < 80:
+        return None
+    band = flow_brush.onrails(chosen, flow_brush.guide_axis(axis), shared=True)
+    if band is None:
+        return None
+    path, _ = band
+    active = chosen[t:b, l:r]
+    rows = np.flatnonzero(active.any(1))
+    if len(rows) < 12:
+        return None
+    tones = []
+    weights = []
+    for y in rows:
+        dye = selection.rgb[y, active[y]]
+        clear = dye[:, 1] >= np.percentile(dye[:, 1], 28)
+        tones.append(np.median(dye[clear], axis=0))
+        weights.append(np.sqrt(len(dye)))
+    count = min(11, max(2, round(len(rows) / 18)))
+    # Estimate colour in arc length along the whole lock, including
+    # the portions beyond the current correction.
+    offsets = np.asarray(axis, float)
+    if np.any(np.diff(offsets[:, 1]) <= 0):
+        return None
+    length = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(offsets, axis=0), axis=1))]
+
+    def position(y):
+        delta = np.minimum(y - offsets[0, 1], 0) + np.maximum(y - offsets[-1, 1], 0)
+        return np.interp(y, offsets[:, 1], length) + delta
+
+    fit = flow_spline.smooth(position(rows + t + 0.5), tones, count, weights=weights, regularize=0.07)
+    samples = np.linspace(rows[0], rows[-1], count * 4 + 1)
+    palette = np.uint8(np.rint(fit(position(samples + t + 0.5)).clip(0, 255)))
+    if selection.action == "taper_dye":
+        # Use the observed light side as the pigment on the narrow end.
+        # Its fractional coverage is already encoded in the desired RGB.
+        paper = from_lab(np.float32(selection.info["base_lab"]).reshape(1, 1, 3))[0, 0] * 255
+        mix = ease((np.linspace(0.0, 1.0, len(palette)) - 0.46) / 0.24)
+        palette = np.uint8(np.rint(paper + (palette - paper) * mix[:, None]))
+    stops = "".join(
+        f'<stop offset="{i / (len(samples) - 1):.6f}" stop-color="#{col.tobytes().hex()}"/>'
+        for i, col in enumerate(palette)
+    )
+    body = (
+        f'<defs><linearGradient id="strand" gradientUnits="userSpaceOnUse" '
+        f'x1="0" x2="0" y1="{t + rows[0] + 0.5}" y2="{t + rows[-1] + 0.5}">{stops}</linearGradient></defs>'
+        f'<path d="{path}" fill="url(#strand)" fill-rule="evenodd"/>'
+    )
+    svg = document(chosen.shape, body)
+    image = render(svg)
+    source = patch.rgb[chosen]
+    goal = selection.rgb[active].astype(np.float32) / 255.0
+    brush = image[chosen, :3]
+    direction = brush - source
+    wanted = goal - source
+    power = (direction * direction).sum(1)
+    w = np.clip((direction * wanted).sum(1) / np.maximum(power, 1.0e-8), 0, 1)
+    # Do not introduce a warmer tint while cleaning a pale area. A narrow
+    # white break enclosed in red has independent evidence to regain dye.
+    warm = direction[:, 0] - direction[:, 1]
+    expected = wanted[:, 0] - wanted[:, 1]
+    more = warm > 0
+    w[more] = np.minimum(w[more], np.maximum(0, expected[more] + 1.0 / 255.0) / warm[more])
+    error = 255 * np.linalg.norm(wanted - w[:, None] * direction, axis=1)
+    if np.mean(error) > max(7.0, 0.30 * np.mean(255 * np.linalg.norm(wanted, axis=1))):
+        return None
+    amount = np.zeros(chosen.shape, np.float32)
+    amount[chosen] = w
+    weight = coverage(patch.rgb, image, amount)
+    return (
+        svg,
+        image[..., :3],
+        weight,
+        dict(
+            selection.info,
+            part_id=selection.part_id,
+            flow_fitted=True,
+            flow_pixels=int(chosen.sum()),
+            profile_stops=len(samples),
+            profile_mean_residual=round(float(error.mean()), 3),
+        ),
+    )
+
+
+def _shadow(patch, selection, chosen, local):
+    l, t, r, b = local
+    axis = flow_brush.axis_in_crop(selection.info, (selection.box[0] - l, selection.box[1] - t))
+    if axis is None:
+        return None
+    bank = (patch.parts == selection.part_id) & (patch.ink < 0.18)
+    fit = flow_brush.follow_shadow(chosen, axis, bank, patch.depth)
+    if fit is None:
+        return None
+    path, alpha = fit
+    _, nearest = cv2.distanceTransformWithLabels(
+        np.uint8(~chosen), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+    )
+    table = np.zeros((int(nearest.max()) + 1, 3), np.uint8)
+    active = chosen[t:b, l:r]
+    table[nearest[chosen]] = selection.rgb[active]
+    # Only the portion underneath the matte needs extrapolation. Preserve
+    # the estimated pigment at every selected pixel centre.
+    coat = table[nearest]
+    exterior = cv2.GaussianBlur(coat, (0, 0), 1.65)
+    coat[~chosen] = exterior[~chosen]
+    support = cv2.dilate(np.uint8(alpha > 0), np.ones((3, 3), np.uint8)) > 0
+    svg = document(chosen.shape, _island(support, coat, (0, 0), 1, path))
+    image = render(svg)
+    error = int(np.max(np.abs(np.rint(image[chosen, :3] * 255) - selection.rgb[active])))
+    if error > 3 or not (image[..., 3][chosen] > 0).all():
+        return None
+    return (
+        svg,
+        image[..., :3],
+        coverage(patch.rgb, image, chosen),
+        dict(
+            selection.info,
+            part_id=selection.part_id,
+            flow_fitted=True,
+            flow_pixels=int(chosen.sum()),
+            joined_shadow=True,
+            vector_colour_error=error,
+        ),
+    )
+
+
 def paint(patch, selection, local):
     x, y, r, b = local
     chosen = np.zeros_like(patch.target, dtype=bool)
@@ -191,21 +374,48 @@ def paint(patch, selection, local):
     use[:] = selection.mask() & patch.target[sl] & patch.allowed[sl] & (patch.parts[sl] == selection.part_id)
     if not use.any():
         raise Skip("island protected or already addressed")
+    if selection.action in ("shadow_tint", "shadow_gap"):
+        connected = _shadow(patch, selection, chosen, local)
+        if connected is not None:
+            return connected
+    if selection.action in ("taper_dye", "inner_lock", "cross_residue"):
+        painted = _longitudinal(patch, selection, chosen, local)
+        if painted is not None:
+            return painted
+    geometry = {
+        "axis": flow_brush.axis_in_crop(selection.info, selection.box[:2]),
+        "pixels": 0,
+        "islands": 0,
+        "inset": selection.action in ("taper_dye", "inner_lock"),
+    }
     if selection.action == "foreign_pigment" and np.array_equal(use, selection.mask()):
         body, bleed = _underpaint(use, selection.rgb, (x, y))
     else:
-        body, bleed = _field(use, selection.rgb, (x, y)), 0
+        guided = geometry if "flow_axis" in selection.info and selection.action != "foreign_pigment" else None
+        body, bleed = _field(use, selection.rgb, (x, y), geometry=guided), 0
     svg = document(chosen.shape, body)
     brush = render(svg)
     # Resvg stores premultiplied colour while clipping. The unpremultiplied
     # edge channels can round slightly differently from the source stops.
     actual = np.rint(brush[y:b, x:r, :3][use] * 255)
     error = int(np.max(np.abs(actual - selection.rgb[use])))
+    if (error > 3 or not (brush[..., 3][chosen] > 0).all()) and geometry["islands"]:
+        svg = document(chosen.shape, _field(use, selection.rgb, (x, y)))
+        brush = render(svg)
+        error = int(np.max(np.abs(np.rint(brush[y:b, x:r, :3][use] * 255) - selection.rgb[use])))
+        geometry.update(pixels=0, islands=0)
     if error > 3 or not (brush[..., 3][chosen] > 0).all():
         raise Skip("curve lost pigment or coverage on a narrow feature")
     return (
         svg,
         brush[..., :3],
         coverage(patch.rgb, brush, chosen),
-        dict(selection.info, part_id=selection.part_id, vector_colour_error=error, bleed_px=bleed),
+        dict(
+            selection.info,
+            part_id=selection.part_id,
+            vector_colour_error=error,
+            bleed_px=bleed,
+            flow_fitted=bool(geometry["islands"]),
+            flow_pixels=geometry["pixels"],
+        ),
     )

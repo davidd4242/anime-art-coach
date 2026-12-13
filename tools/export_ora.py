@@ -151,6 +151,10 @@ def export(source, folder, destination):
         "hair_split": "分叉处亮点",
         "hair_underlay": "遮挡下的残色",
         "hair_line": "红发孤立白线",
+        "taper_dye": "窄发束断白与渐变",
+        "pale_stain": "白发残色",
+        "inner_lock": "遮挡处内层发色",
+        "cross_residue": "交叉处续接前发",
     }
     stages = {}
     automated = report["params"].get("auto_paint")
@@ -186,6 +190,10 @@ def export(source, folder, destination):
                 "hair_split": "发束分叉",
                 "hair_underlay": "遮挡残片",
                 "hair_line": "红发孤立白线",
+                "taper_dye": "窄发束断白与渐变",
+                "pale_stain": "白发残色",
+                "inner_lock": "遮挡处内层发色",
+                "cross_residue": "交叉处续接前发",
                 "highlight": "发束高光",
                 "bounce": "反光",
                 "turn": "发束阴影" if record.get("material") == "hair" else "衣褶转面",

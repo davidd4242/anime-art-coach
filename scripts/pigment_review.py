@@ -54,6 +54,14 @@ def decide(action, record, fields, now):
     diff = now - np.float32(nominal) if nominal is not None else np.zeros(3)
     gap = float(np.linalg.norm(diff[1:]))
     chroma = float(np.linalg.norm(now[1:]))
+    if action == "taper_dye":
+        return "repair", "dye_supported_on_both_sides"
+    if action == "pale_stain":
+        return "repair", "lock_relative_chroma"
+    if action == "cross_residue":
+        return "repair", "foreground_continuation"
+    if action == "inner_lock":
+        return "repair", "occluded_inset_" + record["mode"]
     if action == "foreign_pigment":
         return "repair", "isolated_foreign_pigment"
     if action == "gradient":

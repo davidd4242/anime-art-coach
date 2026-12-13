@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import cv2
+import flow_spline
 import numpy as np
 from colorfix import from_lab
 from hair_surface import panels
@@ -109,7 +110,7 @@ class Ramp:
         y = y - origin[1] + 0.5
         left = left - origin[0]
         right = right - origin[0]
-        inner, outer = ribbon_edges(left, right, y)
+        inner, outer = flow_spline.ribbon(left, right, y) or ribbon_edges(left, right, y)
         rows = np.unique(np.linspace(0, len(y) - 1, min(len(y), 25)).round().astype(int))
         width = self.tones.shape[1]
         palette = np.uint8(np.rint(255 * self.tones[rows]))
@@ -120,9 +121,16 @@ class Ramp:
         defs = [f'<clipPath id="ribbon"><path d="{ribbon_path(inner, outer)}"/></clipPath>']
         strokes = []
         bleed = np.array([1.5, 0.0])
+        # The shared clipping curve owns the outer edge. Do not encode
+        # it again for every colour strip outside the visible ribbon.
+        backing = np.stack([np.full(4, np.max(outer[:, :, 0]) + bleed[0]), np.linspace(y[0], y[-1], 4)], 1)[
+            None, ...
+        ]
         for i in range(width):
+            if i and np.array_equal(palette[:, i], palette[:, i - 1]):
+                continue
             rail = inner + (outer - inner) * (i / width) if i else inner - bleed
-            path = ribbon_path(rail, outer + bleed)
+            path = ribbon_path(rail, backing)
             stops = "".join(
                 f'<stop offset="{(y[v] - y[0]) / (y[-1] - y[0]):.6f}" stop-color="#{r:02x}{g:02x}{b:02x}"/>'
                 for v, (r, g, b) in zip(rows, palette[:, i])

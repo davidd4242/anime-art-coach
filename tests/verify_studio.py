@@ -103,7 +103,7 @@ def verify_form(folder, report, ids, changed):
     assert {k: int(np.sum(wash == i)) for i, k in enumerate(modes, 1)} == summary["paint_pixels"]
 
 
-def verify_automatic(folder, report, ids, changed, parts):
+def verify_automatic(folder, report, ids, changed, parts, original):
     params = report["params"]
     assert params["auto_eyes"] and not params["references"]
     assert not any(params[k] for k in ("part_guide_sha256", "form_guide_sha256", "protection_sha256"))
@@ -114,11 +114,17 @@ def verify_automatic(folder, report, ids, changed, parts):
     names = {p["id"]: p["part"] for p in parts["parts"]}
     kinds = ("spill", "spot", "skin", "transition", "gradient")
     isolated = params.get("colour_only", False)
-    targeted = report["checkpoint"] in ("studio-svg-5", "studio-svg-6", "studio-svg-7")
+    targeted = report["checkpoint"] in ("studio-svg-5", "studio-svg-6", "studio-svg-7", "studio-svg-8")
     if targeted:
         from colour_field import ACTIONS
 
-        kinds += ACTIONS if report["checkpoint"] in ("studio-svg-6", "studio-svg-7") else ACTIONS[:6]
+        kinds += (
+            ACTIONS
+            if report["checkpoint"] == "studio-svg-8"
+            else ACTIONS[:7]
+            if report["checkpoint"] in ("studio-svg-6", "studio-svg-7")
+            else ACTIONS[:6]
+        )
     if isolated:
         assert report["detection"] is None and not any(report["form"]["paint_pixels"].values())
         assert not any(
@@ -140,6 +146,12 @@ def verify_automatic(folder, report, ids, changed, parts):
         if targeted
         else np.zeros_like(changed)
     )
+    if report["checkpoint"] == "studio-svg-8":
+        # Native pigment tests can resolve a coarse lock or separator
+        # label. Require unambiguous ownership below for each such mark.
+        on_edge |= np.isin(
+            codes, [kinds.index(k) + 1 for k in ("taper_dye", "inner_lock", "pale_stain", "cross_residue")]
+        )
     if targeted:
         for rec in report["patches"]:
             if rec["status"] == "applied" and rec["action"] == "hair_patch" and rec.get("bilateral"):
@@ -209,6 +221,21 @@ def verify_automatic(folder, report, ids, changed, parts):
             assert (
                 rec["chroma_gap"] >= 14.5 and rec["ring_samples"] >= 24 and rec["surface_residual_p91"] <= 2.6
             )
+        elif rec["action"] in ("taper_dye", "inner_lock", "pale_stain", "cross_residue"):
+            assert names[part] == "hair" and not np.any(roles[sl][mask] == 2)
+            assert len(rec["flow_axis"]) >= 2 and np.all(original[sl][mask, 3] >= 245)
+            if rec["action"] == "cross_residue":
+                assert rec["light_jump"] >= 5.5 and rec["reference_lab"][0] >= 92
+            elif rec["action"] == "pale_stain":
+                assert rec["donor_count"] >= 30 and rec["tone_excess"] >= 3.25
+                assert np.all(locks[sl][mask] == rec["lock"])
+            else:
+                assert rec["pale_flanks"] >= 0.47
+                if rec["action"] == "inner_lock":
+                    assert rec["occlusion"] >= 0.18 and rec["pale_flanks"] >= 0.67
+                    assert (rec["mode"] == "pale") == bool(params.get("pale_insets"))
+                else:
+                    assert rec["white_break_pixels"] >= 7
         elif rec["action"] == "hair_line":
             assert names[part] == "hair" and np.all(roles[sl][mask] == 4)
             assert rec["red_support"] >= 0.54 and rec["carrier_rgb"][0] > rec["carrier_rgb"][1]
@@ -349,8 +376,8 @@ def verify(source, folder):
     if "form" in report:
         verify_form(folder, report, ids, changed)
     if report["params"].get("auto_paint"):
-        verify_automatic(folder, report, ids, changed, parts)
-    if report.get("checkpoint") in ("studio-svg-6", "studio-svg-7"):
+        verify_automatic(folder, report, ids, changed, parts, original)
+    if report.get("checkpoint") in ("studio-svg-6", "studio-svg-7", "studio-svg-8"):
         verify_paint(folder, report, original, result, changed, ids)
     depth = png(folder / "original_layers/layer_depth.png")
     assert depth.dtype == np.uint16 and depth.shape == changed.shape
@@ -390,7 +417,7 @@ def verify(source, folder):
         svg = (path / "repair.svg").read_text(encoding="utf-8")
         assert "<path" in svg and "<image" not in svg
         brush = render(svg)
-        if report.get("checkpoint") == "studio-svg-7" or "vector" in patch:
+        if report.get("checkpoint") in ("studio-svg-7", "studio-svg-8") or "vector" in patch:
             paths = re.findall(r' d="([^"]+)"', svg)
             assert paths and all("C" in d and not re.search("[LlHhVv]", d) for d in paths)
             assert not np.any((mask > 0) & (brush[..., 3] == 0))

@@ -45,6 +45,7 @@ def run_args(args):
         "auto_form": args.auto_form,
         "auto_paint": args.auto_paint,
         "colour_only": args.colour_only,
+        "pale_insets": args.pale_insets,
         "shadow_style": args.shadow_style,
     }
     options = {k: v for k, v in options.items() if v is not None}
@@ -84,6 +85,12 @@ def arguments(parser):
         action="store_true",
         default=None,
         help="analyse the original and repair foreign pigments only, without new lighting or global tint",
+    )
+    group.add_argument(
+        "--pale-insets",
+        action="store_true",
+        default=None,
+        help="test pale colour in short occluded hair insets (requires --colour-only)",
     )
     plan.add_argument(
         "--auto-paint",

@@ -10,9 +10,12 @@ from dataclasses import dataclass
 
 import colour_field
 import cv2
+import flow_brush
 import foreign_pigment
+import hair_flow
 import hair_gradient
 import hair_islands
+import hair_junction
 import hair_material
 import numpy as np
 import skin_pigment
@@ -67,11 +70,26 @@ def paint(patch, glaze, local):
     mask *= (patch.parts == glaze.part_id) & patch.allowed & patch.target & (patch.ink < 0.08)
     if np.sum(mask > 0.01) < 5:
         raise Skip("no unclaimed pixels in the same colour field")
-    path = outline(mask > 0)
+    context = flow_brush.axis_in_crop(glaze.info, (glaze.box[0] - l, glaze.box[1] - t))
+    fabric = glaze.action == "spill" and glaze.info.get("material") in ("ribbon", "frill")
+    # Join only single-pixel gaps in the carrier of a uniform fabric wash.
+    # The original opacity and the exclusion of metal and ink are unchanged.
+    support = mask > 0
+    if fabric:
+        closed = cv2.morphologyEx(np.uint8(support), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
+        if closed.sum() < 1.3 * support.sum():
+            support = closed
+    fit = flow_brush.fit_mask(support, context) if context is not None or fabric else None
+    path = outline(mask > 0) if fit is None else fit[0]
     svg = document(mask.shape, f'<path fill-rule="evenodd" fill="{color(glaze.tint)}" d="{path}"/>')
     image = render(svg)
     opacity = coverage(patch.rgb, image, mask)
-    return svg, image[..., :3], opacity, dict(glaze.info, part_id=glaze.part_id, glaze_rgb=color(glaze.tint))
+    return (
+        svg,
+        image[..., :3],
+        opacity,
+        dict(glaze.info, part_id=glaze.part_id, glaze_rgb=color(glaze.tint), flow_fitted=fit is not None),
+    )
 
 
 def _add(jobs, part, action, offset, weights, tint, info, grid):
@@ -838,6 +856,7 @@ def plan(
     alpha,
     roles,
     colour_only,
+    pale_insets=False,
 ):
     """Separate permission to retouch pigment from permission to paint a new shadow."""
     lab = to_lab(rgb)
@@ -890,6 +909,13 @@ def plan(
         x, y, end, b = item.box
         unused[y:b, x:end] &= ~item.mask()
     fields.extend(isolated)
+    shoulders = [
+        j["xy"][1]
+        for k, j in pose["joints"].items()
+        if k.endswith("_shoulder") and j.get("status") == "projected"
+    ]
+    if shoulders:
+        hair_junction.detect(fields, rgb, lab, ids, names, ink, alpha, unused, grid, min(shoulders))
     hair_islands.pale(
         fields,
         rgb,
@@ -907,6 +933,10 @@ def plan(
         pose,
         grid,
     )
+    for field in fields:
+        x, y, end, b = field.box
+        unused[y:b, x:end] &= ~field.mask()
+    hair_flow.plan(fields, rgb, lab, ids, names, opaque, ink, unused, grid, pose, locks, tracks, pale_insets)
     skin_pigment.detect(fields, rgb, lab, ids, parts, ink, ~blocked & unused, pose, grid)
     reserved = np.zeros_like(allowed)
     for ramp in ramps + fields:
@@ -950,7 +980,9 @@ def plan(
     data["targeted"] = [
         {"action": g.action, "part_id": g.part_id, "box": g.box, "grid": g.address, **g.info} for g in fields
     ]
-    return [g.job() for g in ramps + fields + selected], allowed | reserved, data
+    jobs = [g.job() for g in ramps + fields + selected]
+    flow_brush.trace(jobs, lab, ids, locks, tracks)
+    return jobs, allowed | reserved, data
 
 
 def finish(directory, report, ids, parts, src, result, ink, confident, records):

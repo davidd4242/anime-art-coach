@@ -28,9 +28,17 @@ On flat artwork, one material label may span multiple pieces. The reader samples
 
 In Krita hide the final group and show the separate paint group. The bottom-to-top stack is `base.png`, `multiply.png` (multiply), `light_paint.png`, `edge_paint.png`, and `ink.png` (normal). Apply source alpha to the whole group once. In colour-only mode `original_marks.png` restores pre-repair pixels above the ink. Hide this layer to inspect the cleaned plate. In full-paint mode the study stack represents the source. Small quantization differences are expected when recomposing the estimated 8-bit layers. Keep the older screen-based stack separate.
 
-## Cubic repair paths
+## Whole-lock and shadow fits
 
-The same commands now produce `studio-svg-7` in automatic mode. Closed correction contours use cubic Bézier segments with shared tangents. The fitter subdivides bends while bounding the displacement of every source interval relative to its two banks of pixel centres. Long perpendicular edges meet over half a pixel. Independent islands have separate colour gradients and holes use even-odd filling.
+The same commands produce `studio-svg-8`. The long-hair pass checks hair on both sides of a disputed accessory label, samples pigmentation along the strand, and treats lightness and hue separately on pale hair. At a crossing, the foreground edge must continue across a closing transparent gap, show a substantial value discontinuity and emerge on a pale surface. Review `hair_recovered.png` for part reassignment and `change_mask.png` for actual edits.
+
+Colour IDs 13 to 16 respectively identify a narrow dye interruption, a pale-hair stain, a short inset ending at cloth and a foreground crossing. The default retains a graded tint in the ambiguous inset. Add `--pale-insets` to `--studio --colour-only` to try a pale interpretation in a separate output directory.
+
+The `flow_axis` in a patch record uses source coordinates. The `flow_fitted` flag indicates a whole-stroke fit. The painter fits a small set of cubic segments with shared tangents, checked against the measured hair or shadow direction. It compares complexity, coverage and overshoot and rejects folded loops. Fragments on the same continuous shadow can share a curve beneath the matte. Always replay the source-sized RGB paint with its separate final opacity and retain the source alpha. A standalone SVG may extend under protected pixels.
+
+### Local cubic repair paths
+
+The previous `studio-svg-7` local fitter remains available as the fallback. Closed correction contours use cubic Bézier segments with shared tangents. The fitter subdivides bends while bounding the displacement of every source interval relative to its two banks of pixel centres. Long perpendicular edges meet over half a pixel. Independent islands have separate colour gradients and holes use even-odd filling.
 
 Hair gradients share a shape-preserving fit for position and positive width. The outer silhouette clips all overlapping strips once. For premixed isolated stains, the carrier paint can extend one pixel under the final matte. See `bleed_px` and the per-brush `vector` counts in `report.json`. The diagnostic SVGs keep the exact pixel support of the observations.
 

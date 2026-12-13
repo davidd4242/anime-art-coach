@@ -18,6 +18,7 @@ import foreign_pigment
 import form_color
 import form_pose
 import form_study
+import hair_flow
 import hair_gradient
 import hair_islands
 import hair_material
@@ -233,6 +234,7 @@ def run(
     auto_form=False,
     auto_paint=False,
     colour_only=False,
+    pale_insets=False,
     shadow_style=None,
 ):
     start = time.perf_counter()
@@ -241,6 +243,8 @@ def run(
         raise ValueError("Use padding in (0.20, 2] and strength in [0, 1]")
     if study_only and fixes:
         raise ValueError("Study only cannot be combined with a repair request")
+    if pale_insets and not colour_only:
+        raise ValueError("--pale-insets requires --colour-only")
     if colour_only:
         if auto_paint or shadow_style is not None:
             raise ValueError("--colour-only excludes automatic lighting and --shadow-style")
@@ -325,6 +329,10 @@ def run(
         parsing["isolated_colour_candidates"] = len(stains)
         parsing["analysis_only_reference_pixels"] = int(sum(c.mask().sum() for c in stains))
         joined = hair_material.bridge(labels, stack.lines[..., 3], lab, depth)
+        continuity = hair_flow.recover(labels, lab, stack.lines[..., 3], opaque & visible)
+        parsing["hair_recovered_pixels"] = int(continuity.sum())
+        Image.fromarray(continuity).save(directory / "hair_recovered.png")
+        joined |= continuity
         labels[joined] = PART_NAMES.index("hair")
         confidence[joined] = 0.76
         parsing["hair_continuation_pixels"] = int(joined.sum())
@@ -457,6 +465,7 @@ def run(
                 alpha=alpha if alpha is not None else np.full(ids.shape, 255, np.uint8),
                 roles=roles,
                 colour_only=colour_only,
+                pale_insets=pale_insets,
             )
             # Classify colour, illumination and layer edges independently.
             # All evidence is measured on the input before the first stroke.
@@ -655,11 +664,12 @@ def run(
         "seconds": round(time.perf_counter() - start, 2),
     }
     if auto_paint:
-        report["checkpoint"] = "studio-svg-7"
+        report["checkpoint"] = "studio-svg-8"
         report["paint"] = material_summary
         report["params"]["auto_paint"] = True
         if colour_only:
             report["params"]["colour_only"] = True
+            report["params"]["pale_insets"] = pale_insets
         report["parsing"] = parsing
         report["colour_pixels"] = colour_pixels
     if form_info:
