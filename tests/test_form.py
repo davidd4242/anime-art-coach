@@ -114,6 +114,15 @@ class FormTests(unittest.TestCase):
         region[119:127, :] = False
         self.assertIsNone(_flare(region))
 
+    def test_sleeve_does_not_project_through_a_bracelet(self):
+        y, x = np.indices((280, 320))
+        cloth = (y >= 20) & (y < 260) & (abs(x - 160) < np.maximum(25, 25 + (y - 100) * 0.22))
+        self.assertLess(_flare(cloth)["at"][1], 80)
+        bracelet = np.float32((y >= 80) & (y < 92))
+        self.assertGreater(_flare(cloth, bracelet)["at"][1], 92)
+        self.assertEqual(_flare(cloth, bracelet * 0.01), _flare(cloth))
+        self.assertIsNone(_flare(cloth, np.float32((y >= 170) & (y < 196))))
+
     def test_only_reviewed_sleeve_without_artist_pin(self):
         region = self.flare()
         ids = region.astype(np.uint16)

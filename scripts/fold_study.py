@@ -62,7 +62,7 @@ def attach(pins, ids, names):
             pin["part_id"] = int(max(parts, key=lambda k: counts[k]))
 
 
-def _flare(mask):
+def _flare(mask, ink=None):
     """Estimate the narrow support and open end of a downward flared, contiguous sleeve."""
     ys, xs = np.nonzero(mask)
     if len(xs) < max(400, mask.size * 0.001):
@@ -87,9 +87,13 @@ def _flare(mask):
     # The rounded end caps bias widths down. Exclude the first/last two strips.
     widths, midpoints = {}, {}
     rows = np.floor((height - low) / step).astype(int)
+    lines = None if ink is None else ink[ys, xs] >= 0.08
     for i in range(2, 18):
-        strip = lateral[rows == i]
-        if len(strip) < 5 * step:
+        take = rows == i
+        strip = lateral[take]
+        # A coarse sleeve polygon can enclose a bracelet. Stop above the
+        # open section when dense linework interrupts an otherwise solid strip.
+        if len(strip) < 5 * step or (lines is not None and np.mean(lines[take]) > 0.22):
             continue
         a, b = np.percentile(strip, [2, 98])
         width = b - a
@@ -129,7 +133,7 @@ def _flare(mask):
     }
 
 
-def sleeve_supports(pins, ids, names, reviewed):
+def sleeve_supports(pins, ids, names, reviewed, ink=None):
     """Only a reviewed sleeve can provide a local support. An artist pin takes precedence."""
     occupied = {p.get("part_id") for p in pins.values() if p["origin"] == "guide"}
     for part, label in names.items():
@@ -138,7 +142,7 @@ def sleeve_supports(pins, ids, names, reviewed):
         mask = ids == part
         if np.any(mask & ~reviewed):
             continue
-        info = _flare(mask)
+        info = _flare(mask, ink)
         if info is None:
             continue
         near_shoulder = any(
@@ -235,7 +239,7 @@ def folds(rgb, ids, names, depth, ink, pins, grid, reviewed=None):
     """Extract line-supported tonal transitions. A single edge is not proof of force."""
     attach(pins, ids, names)
     if reviewed is not None:
-        sleeve_supports(pins, ids, names, reviewed)
+        sleeve_supports(pins, ids, names, reviewed, ink)
     size = min(grid.width, grid.height)
     scale = min(1.0, 1250 / max(grid.width, grid.height))
     w, h = max(1, round(scale * grid.width)), max(1, round(scale * grid.height))
