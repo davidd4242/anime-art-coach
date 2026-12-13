@@ -250,12 +250,20 @@ def forks(fields, rgb, lab, ids, names, opacity, allowed, grid):
                         if ids[row, u] != k or not allowed[row, u] or alpha[yy, u] < 150:
                             continue
                         z = lab[row]
-                        left = np.arange(u - 3, u)
+                        left = np.arange(u - 1, u - 4, -1)
                         right = np.arange(u + 1, u + 4)
+                        # Never choose an invisible minimum, or reach across
+                        # a gap to find the darker bank of a different strand.
+                        left = left[
+                            np.logical_and.accumulate((ids[row, left] == k) & (alpha[yy, left] >= 130))
+                        ]
+                        right = right[
+                            np.logical_and.accumulate((ids[row, right] == k) & (alpha[yy, right] >= 130))
+                        ]
+                        if min(len(left), len(right)) < 2:
+                            continue
                         i = left[np.argmin(z[left, 0])]
                         q = right[np.argmin(z[right, 0])]
-                        if ids[row, i] != k or ids[row, q] != k or min(alpha[yy, i], alpha[yy, q]) < 130:
-                            continue
                         # A glare running along a strand should be bright on the
                         # shoulders too. This rule looks for a short enclosed pinhole.
                         peak = z[u, 0] - max(z[i, 0], z[q, 0])

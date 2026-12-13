@@ -60,6 +60,59 @@ def evidence(rgb, lab, ink, depth, opaque, grid) -> list[Field]:
     delta = cv2.magnitude(offset[..., 0], offset[..., 1])
     chroma = cv2.magnitude(lab[..., 1], lab[..., 2])
     core = opaque & (delta > 11.5) & ((chroma > 9) | (delta > 26)) & (lab[..., 0] > 29)
+    # A low threshold can merge a saturated mark with its antialias
+    # halo or a neighbouring edge. Preserve the first pass intact; find
+    # weaker islands separately and require an independent annulus.
+    used = np.zeros_like(opaque)
+    _islands(fields, core, rgb, lab, ink, depth, opaque, grid, width, used, weak=False)
+    weak = opaque & (delta > 5.0) & (lab[..., 0] > 29)
+    _islands(fields, weak, rgb, lab, ink, depth, opaque, grid, width, used, weak=True)
+    return fields
+
+
+def _confirmation(z, target, dist, own, ink, island, width, med, error):
+    """Check the extrapolated wash at unseen pixels around the whole mark."""
+    outer = max(5.0, width * 0.38)
+    ring = (dist > outer) & (dist <= outer + max(3, 0.25 * width))
+    # An incomplete or multicoloured support cannot establish a base.
+    if ring.sum() < 24 or not own[ring].all():
+        return None
+    delta = np.linalg.norm(z - target, axis=2)
+    yy, xx = np.nonzero(ring)
+    cy, cx = np.mean(np.argwhere(island), axis=0)
+    directions = (np.floor((np.arctan2(yy - cy, xx - cx) + np.pi) * 4 / np.pi).astype(int)) % 8
+    valid = (delta[ring] < 3.5) & (ink[ring] < 0.13)
+    counts = np.bincount(directions, minlength=8)
+    good = np.bincount(directions[valid], minlength=8)
+    support = good / np.maximum(1, counts)
+    gap = float(np.linalg.norm(med[1:]))
+    disagreement = float(np.percentile(delta[ring], 75))
+    if gap < 5.5 or support.mean() < 0.64 or (support > 0.4).sum() < 6:
+        return None
+    strength = gap / max(0.8, error, disagreement)
+    # A plausible light, a weakly supported plane or discontinuity in
+    # the far ring is review-only. No donor outside the inner fit is used.
+    automatic = (
+        gap >= 7.0
+        and strength >= 4.0
+        and med[0] < 1.5
+        and abs(med[0]) <= 1.4 * gap
+        and support.mean() >= 0.83
+        and support.min() >= 0.33
+        and disagreement <= 2.5
+    )
+    return {
+        "outer_samples": len(xx),
+        "outer_coverage": round(float(support.mean()), 4),
+        "weakest_sector": round(float(support.min()), 4),
+        "outer_error": round(disagreement, 3),
+        "contrast_to_noise": round(strength, 3),
+        "delta_L": round(float(med[0]), 3),
+        "review_only": not bool(automatic),
+    }
+
+
+def _islands(fields, core, rgb, lab, ink, depth, opaque, grid, width, used, *, weak):
     count, cc, stats, _ = cv2.connectedComponentsWithStats(np.uint8(core))
     # Repeated patterns on clothing and ornaments are not isolated. Look for
     # matching, similarly-sized chromatic components beyond the sample ring.
@@ -67,17 +120,37 @@ def evidence(rgb, lab, ink, depth, opaque, grid) -> list[Field]:
         j for j in range(1, count) if 6 <= stats[j, 4] <= 2.1 * width**2 and max(stats[j, 2:4]) <= width * 2
     ]
     if not cluster:
-        return fields
+        return
     centers = np.float32([stats[j, :2] + stats[j, 2:4] * 0.5 for j in cluster])
     tree = cKDTree(centers)
+    shapes = {}
+
+    def profile(label):
+        # The same dab can be rotated. Compare its two principal extents,
+        # not the enclosing rectangle, to distinguish dots from filaments.
+        if label not in shapes:
+            col, row, w, h, _ = map(int, stats[label])
+            part = np.s_[row : row + h, col : col + w]
+            use = cc[part] == label
+            extent = np.sqrt(np.linalg.eigvalsh(np.cov(np.where(use))) + 0.15)
+            shapes[label] = (extent, np.median(lab[part][use], axis=0))
+        return shapes[label]
+
+    # Even the smallest working scale must contain the entire outer
+    # annulus. Clipping it at a crop edge would overstate its coverage.
+    margin = max(8, width) if weak else width
     for index, i in enumerate(cluster):
         x, y, w, h, n = map(int, stats[i])
         if n < 7 or max(w, h) > width * 1.35 or n < 0.49 * w * h or max(w, h) > 2.6 * min(w, h):
             continue
-        if min(x, y, opaque.shape[1] - x - w, opaque.shape[0] - y - h) < width:
+        if min(x, y, opaque.shape[1] - x - w, opaque.shape[0] - y - h) < margin:
             continue
-        sl = np.s_[y - width : y + h + width, x - width : x + w + width]
+        sl = np.s_[y - margin : y + h + margin, x - margin : x + w + margin]
         island = cc[sl] == i
+        if used[sl].any() and np.any(
+            used[sl] & (cv2.dilate(np.uint8(island), np.ones((5, 5), np.uint8)) > 0)
+        ):
+            continue
         z = lab[sl]
         own = opaque[sl]
         dist = cv2.distanceTransform(np.uint8(~island), cv2.DIST_L2, 5)
@@ -107,8 +180,14 @@ def evidence(rgb, lab, ink, depth, opaque, grid) -> list[Field]:
         gap = np.linalg.norm(med[1:])
         a = np.median(z[island, 1:], 0)
         b = np.median(z[ring, 1:], 0)
-        if gap < 14.5:
-            continue
+        proof = None
+        if not weak:
+            if gap < 14.5:
+                continue
+        else:
+            proof = _confirmation(z, target, dist, own, ink[sl], island, width, med, error)
+            if proof is None:
+                continue
         if (
             med[0] > 0
             and np.linalg.norm(a) < np.linalg.norm(b)
@@ -118,7 +197,7 @@ def evidence(rgb, lab, ink, depth, opaque, grid) -> list[Field]:
         axis = med / max(1.0, np.linalg.norm(med))
         proj = residual @ axis
         variance = np.linalg.norm(residual - proj[:, :, None] * axis, axis=2)
-        core_ok = proj > max(6.0, 0.29 * np.linalg.norm(med))
+        core_ok = proj > max(6.0 if proof is None else 3.5, 0.29 * np.linalg.norm(med))
         if np.mean(core_ok[island]) < 0.8 or np.median(variance[island]) > max(3, gap * 0.13):
             continue
         bridge = (
@@ -155,15 +234,19 @@ def evidence(rgb, lab, ink, depth, opaque, grid) -> list[Field]:
             if other == index:
                 continue
             k2 = cluster[other]
-            u, v, w2, h2, n2 = map(int, stats[k2])
+            n2 = int(stats[k2, 4])
             if not 0.48 <= n2 / n <= 2.1:
                 continue
-            span = np.s_[v : v + h2, u : u + w2]
-            similar = cc[span] == k2
-            if (
-                similar.sum() > n2 * 0.7
-                and np.linalg.norm(np.median(lab[span][similar], 0) - np.median(z[island], 0)) < 9.0
-            ):
+            length, pigment = profile(i)
+            other_length, other_pigment = profile(k2)
+            if np.max(np.maximum(length / other_length, other_length / length)) > 1.65:
+                continue
+            # Nearby peers with the same area, shape and palette are
+            # strong print evidence. Distant noise on a similar ground
+            # needs an actual colour match, not just a similar lightness.
+            spacing = np.linalg.norm(centers[index] - centers[other])
+            distance_limit = 4.0 if spacing > 5 * max(w, h) else 9.0
+            if np.linalg.norm(other_pigment - pigment) < min(distance_limit, 0.65 * gap):
                 repeated = True
                 break
         if repeated:
@@ -177,18 +260,23 @@ def evidence(rgb, lab, ink, depth, opaque, grid) -> list[Field]:
             * (dist < 1.9)
         )
         blend[island] = 1.0
+        # One owner per pixel, including the antialiased fringe.
+        blend[used[sl]] = 0
+        start = len(fields)
         patches(
             fields,
             "foreign_pigment",
             0,
             "unassigned",
             grid,
-            (x - width, y - width),
+            (x - margin, y - margin),
             rgb[sl],
             target,
             blend,
             {
-                "purpose": "saturated pigment enclosed by one continuous wash",
+                "purpose": "local colour enclosed by one continuous wash",
+                "detector": "two_rings" if proof is not None else "saturated",
+                **(proof or {}),
                 "reference_lab": np.median(z[ring], 0).astype(float).round(3).tolist(),
                 "chroma_gap": round(float(gap), 3),
                 "surface_residual_p91": error,
@@ -196,7 +284,13 @@ def evidence(rgb, lab, ink, depth, opaque, grid) -> list[Field]:
                 "rim_fraction": round(float(rings), 3),
             },
         )
-    return fields
+        for candidate in fields[start:]:
+            used[slices(candidate.box)] |= candidate.mask()
+
+
+def analysis_fields(fields):
+    """Review candidates cannot reshape the very surfaces used to assess them."""
+    return [c for c in fields if not c.info.get("review_only", False)]
 
 
 def for_locks(rgb, fields):
@@ -263,8 +357,38 @@ def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
                     "parts": parts.astype(int).tolist(),
                     "boundary_pixels": boundary,
                     "reason": reason,
+                    "detector": c.info.get("detector", "saturated"),
+                    "review_only": bool(c.info.get("review_only")),
+                    **{
+                        key: c.info[key]
+                        for key in (
+                            "ring_samples",
+                            "outer_samples",
+                            "outer_error",
+                            "outer_coverage",
+                            "weakest_sector",
+                            "contrast_to_noise",
+                            "delta_L",
+                        )
+                        if key in c.info
+                    },
                     "chroma_gap": c.info["chroma_gap"],
                     "surface_residual_p91": c.info["surface_residual_p91"],
                 }
             )
     return result
+
+
+def finish_checks(screening, decisions, patches):
+    """Link a proposal to its verdict and separately report actual writes."""
+    judged = {row["preflight_id"]: row for row in decisions if "preflight_id" in row}
+    rendered = {row["preflight_id"]: row for row in patches if "preflight_id" in row}
+    for check in screening:
+        decision = judged.get(check["id"])
+        patch = rendered.get(check["id"])
+        check["decision"] = decision["status"] if decision else "rejected"
+        check["decision_reason"] = decision["reason"] if decision else check["reason"]
+        check["patch_status"] = patch["status"] if patch else "not_rendered"
+        check["changed_pixels"] = patch.get("changed_pixels", 0) if patch else 0
+        if check["changed_pixels"] and (check["decision"] != "repair" or check["review_only"]):
+            raise RuntimeError("Unapproved pigment correction")

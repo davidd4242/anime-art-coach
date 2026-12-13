@@ -145,6 +145,19 @@ class Ramp:
         )
 
 
+def _matches_ramp(pale, dyed, centre):
+    """A pale-to-dye interpolation should bracket the affected midtones."""
+    direction = dyed[1:] - pale[1:]
+    extent = np.linalg.norm(direction)
+    if extent < 1:
+        return False
+    # A darker, more saturated strip beyond the sampled dye is often a
+    # shadow beneath a crossing. Sampling a pale neighbour on a coarse
+    # grid would brighten that strip and erase its existing depth.
+    beyond = (centre[1:] - dyed[1:]) @ (direction / extent)
+    return not (beyond > max(4, 0.15 * extent) and centre[0] < dyed[0] - 3)
+
+
 def _ramp(rows, values, seg, links, index, part, ids, lab, ink, permit, grid, locks):
     end, support = index
     width = rows[end, 1] - rows[end, 0]
@@ -259,6 +272,9 @@ def _ramp(rows, values, seg, links, index, part, ids, lab, ink, permit, grid, lo
     core = lab[sl][weight > 0.5]
     if not len(core):
         return None
+    centre = _median(core)
+    if not _matches_ramp(pale, dyed, centre):
+        return None
     return Ramp(
         int(part),
         (lo, int(y.min()), hi, int(y.max() + 1)),
@@ -276,7 +292,7 @@ def _ramp(rows, values, seg, links, index, part, ids, lab, ink, permit, grid, lo
             "colour_rgb": color(from_lab(dyed[None, None])[0, 0]),
             "tip_y": int(center),
             "break_sections": support,
-            "source_lab": np.round(_median(core).astype(float), 2).tolist(),
+            "source_lab": np.round(centre.astype(float), 2).tolist(),
             "reference_lab": np.round(dyed.astype(float), 2).tolist(),
             "purpose": "smooth the internal boundary of a continuous two-tone lock",
         },

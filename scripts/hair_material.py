@@ -95,6 +95,52 @@ def _bodies(light, scale, dark):
     return substantial[cc]
 
 
+def _edge_dabs(high, low, body, dye, band, anchors, scale, family, contrast):
+    """Test unresolved reflections beside a white lock along a confirmed band."""
+    # Downsampling may blend the contour into a dab. A peak across the
+    # flow is then unreliable. Require dyed ground on BOTH ends along
+    # the flow, plus a continuous path to an independently measured band.
+    near = cv2.dilate(np.uint8(body), np.ones((5, 5), np.uint8)) > 0
+    free = cv2.dilate(np.uint8(band), np.ones((3, 3), np.uint8)) == 0
+    candidates = dye & near & free & (high > family.high - 12) & (low > family.low + 0.35 * contrast)
+    step = max(3, round(0.005 * scale))
+    margin = round(0.008 * scale)
+    h, w = dye.shape
+    surface = dye | band
+    found = np.zeros_like(dye)
+    for centre, axis in anchors:
+        x, y = np.rint(centre).astype(int)
+        l, t = max(step, x - margin), max(step, y - margin)
+        r, b = min(w - step, x + margin + 1), min(h - step, y + margin + 1)
+        if l >= r or t >= b:
+            continue
+        py, px = np.nonzero(candidates[t:b, l:r])
+        points = np.column_stack([px + l, py + t])
+        offset = points - centre
+        across = abs(offset[:, 0] * axis[1] - offset[:, 1] * axis[0])
+        inside = (abs(offset @ axis) <= 0.004 * scale) & (across <= 0.0065 * scale)
+        points, across = points[inside], across[inside]
+        if len(points) < 2:
+            continue
+        xx, yy = np.rint(np.linspace(points, centre, 2 * margin + 1)).astype(int).T
+        linked = surface[yy, xx].all(1)
+        dx, dy = np.rint(axis[:, None] * np.arange(-step, step + 1)).astype(int)
+        px, py = points.T
+        xx, yy = px[:, None] + dx, py[:, None] + dy
+        line = low[yy, xx]
+        peak = line[:, step] - np.maximum(line[:, 0], line[:, -1]) > 0.42 * contrast
+        valid = linked & dye[yy, xx].all(1) & peak
+        # A single bright pixel or a broad stripe is not a glint.
+        if 2 <= valid.sum() <= step and np.ptp(across[valid]) < 1.5:
+            found[py[valid], px[valid]] = True
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(np.uint8(found))
+    if n > 1:
+        keep = (stats[:, 4] >= 2) & (stats[:, 4] <= step)
+        keep[0] = False
+        return band | keep[labels]
+    return band
+
+
 def _grouped(rgb, hair, body, dye, scale, family=None):
     """Several short marks aligned across the same patch of dyed pigment."""
     # A dab on a saturated ground raises the weakest channel. Partial
@@ -131,12 +177,17 @@ def _grouped(rgb, hair, body, dye, scale, family=None):
         at = cc[y : y + h, x : x + w] == i
         yy, xx = np.where(at)
         variance, axis = np.linalg.eigh(np.cov([xx, yy]))
-        if variance[-1] < 6.0 * variance[0]:
+        # The transverse second moment of a pixel footprint is 1/12.
+        # A short diagonal dab can look too wide by this much after
+        # resampling. It may complete a band, never establish one.
+        deficit = 6.0 * variance[0] - variance[-1]
+        unresolved = deficit > 1e-8
+        if unresolved and (scale * 0.001 >= 1.5 or deficit > 6.0 / 12 or variance[-1] < 4 * variance[0]):
             continue
         # A two-sample fragment may complete an observed band but cannot
         # seed it. Test the cross-section first: a white lock's boundary
         # has a brighter side, not a narrow peak between two dark sides.
-        tiny[i] = a < 3
+        tiny[i] = a < 3 or unresolved
         if a <= 3:
             dx, dy = np.rint(axis[:, 0]).astype(int)
             py, px = y + yy, x + xx
@@ -173,19 +224,28 @@ def _grouped(rgb, hair, body, dye, scale, family=None):
         x, y = test.T
         if not (hair[y, x] & ~body[y, x]).all() or dye[y, x].mean() < 0.30:
             continue
-        links[i] += 1
-        links[j] += 1
+        links[i] += int(not tiny[j])
+        links[j] += int(not tiny[i])
         cluster.append((i, j))
     supported = cores.copy()
     for i, j in cluster:
-        supported[i] |= cores[j]
-        supported[j] |= cores[i]
+        supported[i] |= cores[j] and not tiny[j]
+        supported[j] |= cores[i] and not tiny[i]
     hubs = (links > 1) & supported & ~tiny
     groups = hubs.copy()
     for i, j in cluster:
         if hubs[i] or hubs[j]:
             groups[i] = groups[j] = True
-    return groups[cc]
+    band = groups[cc]
+    if coverage == 0.5 and hubs.any():
+        anchors = [
+            (centers[i], axis)
+            for i, axis in slender
+            if hubs[i] and cores[i] and 4 <= s[i, 4] <= 1.7 * max(s[i, 2:4])
+        ]
+        if anchors:
+            band = _edge_dabs(high, low, body, dye, band, anchors, scale, family, contrast)
+    return band
 
 
 def analyse(rgb, lab, hair, *, family=None):

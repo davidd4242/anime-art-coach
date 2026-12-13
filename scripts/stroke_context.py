@@ -115,7 +115,9 @@ def patterns(z, good, material, short):
             elongation >= 3.5
             and max(w, h) >= max(8, 0.009 * short)
             and np.median(colour[sl][mask]) > 7
-            and np.median(np.hypot(*z[sl][mask, 1:].T)) > 13
+            # A muted accent on white still has a direction relative
+            # to its own ground. Require a coherent chroma displacement.
+            and np.linalg.norm(np.median(delta[sl][mask, 1:], axis=0)) > 6
         ):
             accents.append(Mark(k, points[k], tint, area / max(w, h), vectors[:, 1], area))
     lut = np.zeros(len(stats), np.uint8)

@@ -37,7 +37,7 @@ from layers import light_direction
 from paint_study import gray, measure, outline_ratio, read_studies, separate_reflections
 from PIL import Image, ImageDraw
 from redraw import analyze
-from scene import analysis_plate, canvas_mode
+from scene import analysis_plate, canvas_mode, visible_rgb
 from studio_grid import PART_NAMES, Grid, apply_guide, atlas, expand, slices
 from svg_repair import Patch, Skip, ink_bridge, tone
 
@@ -278,7 +278,11 @@ def run(
         used_models = studio_models.MODELS
     eye_files = eye_locator.verified_files(models) if auto_eyes else {}
     studies = read_studies(references)
-    src, alpha = load_source(source)
+    master, alpha = load_source(source)
+    # The decomposition plate extends edges. Every other analysis branch,
+    # including folds, crossings, sampling and colour proposals, receives
+    # the same visible values irrespective of unassociated hidden RGB.
+    src = visible_rgb(master, alpha)
     size = src.shape[1::-1]
     grid = Grid(*size)
     for addr in eye_boxes:
@@ -324,17 +328,18 @@ def run(
         lab = to_lab(src)
         stains = foreign_pigment.evidence(src, lab, stack.lines[..., 3], depth, visible & opaque, grid)
         proxy, repeat_pixels = stroke_context.structure_plate(src, lab, visible & opaque)
+        corroborated = foreign_pigment.analysis_fields(stains)
         draft = src if proxy is None else proxy
         reference = foreign_pigment.for_parsing(
-            preview if proxy is None else plate_for_models(proxy, alpha), stains
+            preview if proxy is None else plate_for_models(proxy, alpha), corroborated
         )
-        boundary_rgb = foreign_pigment.for_locks(draft, stains) if stains else proxy
+        boundary_rgb = foreign_pigment.for_locks(draft, corroborated) if corroborated else proxy
         del draft, proxy
         labels, confidence, semantic, votes, pose, parsing = figure_parts.parse(
             reference, visible, stack.lines[..., 3], depth, model_files, grid
         )
         parsing["isolated_colour_candidates"] = len(stains)
-        parsing["analysis_only_reference_pixels"] = int(sum(c.mask().sum() for c in stains))
+        parsing["analysis_only_reference_pixels"] = int(sum(c.mask().sum() for c in corroborated))
         parsing["analysis_only_pattern_pixels"] = repeat_pixels
         joined = hair_material.bridge(labels, stack.lines[..., 3], lab, depth)
         continuity = hair_flow.recover(labels, lab, stack.lines[..., 3], opaque & visible)
@@ -533,8 +538,8 @@ def run(
             form_info["applied_plan"] = "colour_only"
         else:
             jobs.extend(plans)
-    stack.write(layers, alpha, src)
-    original = np.uint8(np.rint(src * 255))
+    stack.write(layers, alpha, master)
+    original = np.uint8(np.rint(master * 255))
     result = original.copy()
     changed = np.zeros_like(opaque)
     records = []
@@ -544,6 +549,8 @@ def run(
         rec, target, sl = locate_job(
             number, action, box, selection, address, grid, padding, ids, protected, edge_protected
         )
+        if action == "foreign_pigment":
+            rec["preflight_id"] = selection.info["preflight_id"]
         crop = rec["crop"]
         records.append(rec)
         folder = directory / rec["folder"]
@@ -625,6 +632,7 @@ def run(
     if np.any(changed & protected) or not np.array_equal(result[~changed], original[~changed]):
         raise RuntimeError("Local writeback escaped its mask")
     if auto_paint:
+        foreign_pigment.finish_checks(colour_info["preflight"], decisions, records)
         colour_pixels = local_colour.finish(
             directory, colour_info, ids, parts, src, final, original_ink, (votes >= 2) & opaque, records
         )
@@ -645,7 +653,7 @@ def run(
         write_json(destination / "summary.json", material_summary)
         del planes
         hair_material.regroup(stack, roles, conflicts)
-    stack.write(directory, alpha, src)
+    stack.write(directory, alpha, master)
     Image.fromarray(final).save(directory / "result.png")
     Image.fromarray(protected).save(directory / "protected.png")
     Image.fromarray(changed).save(directory / "change_mask.png")
@@ -678,7 +686,7 @@ def run(
         "seconds": round(time.perf_counter() - start, 2),
     }
     if auto_paint:
-        report["checkpoint"] = "studio-svg-9"
+        report["checkpoint"] = "studio-svg-10"
         report["paint"] = material_summary
         report["params"]["auto_paint"] = True
         if colour_only:

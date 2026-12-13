@@ -56,6 +56,8 @@ def decide(action, record, fields, now):
     gap = float(np.linalg.norm(diff[1:]))
     chroma = float(np.linalg.norm(now[1:]))
     if action in ("hair_patch", "pale_stain"):
+        if record.get("tint_peer"):
+            return "review", "parallel_lock_tints"
         # A coloured strip running along the lock in partial shade can
         # be an intentional inlay. Strength alone is not evidence for a
         # break: require an actual discontinuity, or opposed pale banks.
@@ -78,6 +80,12 @@ def decide(action, record, fields, now):
     if action == "inner_lock":
         return "repair", "occluded_inset_" + record["mode"]
     if action == "foreign_pigment":
+        if record.get("review_only"):
+            return "review", "unconfirmed_local_colour"
+        if record.get("detector") == "two_rings":
+            if fields["glint_fraction"] > 0.15 or fields["edge_fraction"] > 0.15:
+                return "review", "possible_light_or_rim"
+            return "repair", "two_ring_agreement"
         return "repair", "isolated_foreign_pigment"
     if action == "gradient":
         return "repair", "continuous_dye_cut"
@@ -154,6 +162,8 @@ def decide(action, record, fields, now):
 
 def classify(lab, ids, ink, depth, study, action, box, mask, part, meta, reference=None):
     vals, now = neighborhood(lab, ink, ids, depth, study, box, mask, part)
+    if "tint_peer" in meta:
+        vals["tint_peer"] = meta["tint_peer"]
     if action in ("hair_patch", "pale_stain") and len(meta.get("flow_axis", ())) >= 2:
         y, x = np.where(mask)
         if len(x) >= 8:

@@ -28,6 +28,19 @@ On flat artwork, one material label may span multiple pieces. The reader samples
 
 In Krita hide the final group and show the separate paint group. The bottom-to-top stack is `base.png`, `multiply.png` (multiply), `light_paint.png`, `edge_paint.png`, and `ink.png` (normal). Apply source alpha to the whole group once. In colour-only mode `original_marks.png` restores pre-repair pixels above the ink. Hide this layer to inspect the cleaned plate. In full-paint mode the study stack represents the source. Small quantization differences are expected when recomposing the estimated 8-bit layers. Keep the older screen-based stack separate.
 
+## Version 10 checks
+
+The automatic checkpoint is `studio-svg-10`. Use the original full-resolution illustration with `--studio --colour-only --ora`. There is no dependency on reference collections, layered source files or masks from a previous run.
+
+* The analysis copy ignores RGB only where alpha is zero. The source retains straight colour under partial coverage and the master retains all hidden values. The layer pass continues to extend visible edge colours. Fork samples must remain on contiguous visible hair on both sides. To check independence, change only fully transparent RGB and compare the visible output, the masks and the form data. Expect distinct input hashes.
+* After the saturated pass, the detector fits a local base gradient on an inner ring and checks its predictions in eight sectors of a separate outer ring. Uncertain initial estimates cannot affect the parsing plate. Material ownership, motifs, highlights and warm rims can still veto a correction. Edge hardness alone cannot justify a repair.
+* At reduced resolution, undersampled dabs require an existing band. Next to a pale lock, the dye must also continue on both ends along the hair. At a cuff the search for clothing can extend through a short opaque strip of undecided labels. This grants no extra write access. Joined faint stains require their own donors for each lock. Matching narrow tints are left for review. Resizing can still lose fine detail.
+
+For isolated marks, inspect `paint/preflight.json`. Use `grid` and `box` to locate the mark. Its `id` corresponds to `preflight_id` on subsequent decisions and patches. A rejected proposal has no patch. Read `reason` for initial screening, `decision_reason` for the verdict, `patch_status` for rendering and `changed_pixels` for the actual write count. `review_only` refers to the initial restriction. Study-only and zero-strength runs write no colour changes.
+
+* `detector` distinguishes `saturated` from `two_rings`. The latter records the mean and minimum supported fractions across the eight sectors as `outer_coverage` and `weakest_sector`. `outer_error` is the 75th percentile Lab residual and `contrast_to_noise` compares the chromatic shift with local variability.
+* `decision` can be `rejected`, `review`, `keep` or `repair`. Only the last permits an attempted write. For `parallel_lock_tints` in `paint/decisions.json`, `evidence.tint_peer` locates a companion mark in source coordinates. Check `change_mask.png` for actual changes.
+
 ## Reading pigment and light in version 9
 
 Use the same `--studio --colour-only --ora` command on one untouched source. No layered reference, collection or previous selection is loaded.
@@ -41,7 +54,7 @@ Use the same `--studio --colour-only --ora` command on one untouched source. No 
 
 ## Whole-lock and shadow fits
 
-The current automatic checkpoint is `studio-svg-9`. The long-hair pass checks hair on both sides of a disputed accessory label, samples pigmentation along the strand, and treats lightness and hue separately on pale hair. At a crossing, the foreground edge must continue across a closing transparent gap, show a substantial value discontinuity and emerge on a pale surface. Review `hair_recovered.png` for part reassignment and `change_mask.png` for actual edits.
+The long-hair pass checks hair on both sides of a disputed accessory label, samples pigmentation along the strand, and treats lightness and hue separately on pale hair. At a crossing, the foreground edge must continue across a closing transparent gap, show a substantial value discontinuity and emerge on a pale surface. Review `hair_recovered.png` for part reassignment and `change_mask.png` for actual edits.
 
 Colour IDs 13 to 16 respectively identify a narrow dye interruption, a pale-hair stain, a short inset ending at cloth and a foreground crossing. The default retains a graded tint in the ambiguous inset. Add `--pale-insets` to `--studio --colour-only` to try a pale interpretation in a separate output directory.
 

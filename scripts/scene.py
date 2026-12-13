@@ -1,8 +1,20 @@
 """Canvas coverage and conservative treatment of already-painted scenery."""
 import cv2
 import numpy as np
-
 from colorfix import to_lab
+
+
+def visible_rgb(original, alpha):
+    """A deterministic analysis input, separate from the straight-alpha master.
+
+    No light reaches the viewer from a zero-alpha sample. Keep fractional
+    coverage straight: premultiplying it here would darken a painted edge.
+    """
+    if alpha is None or not np.any(alpha == 0):
+        return original
+    visible = original.copy()
+    visible[alpha == 0] = 0
+    return visible
 
 
 def canvas_mode(rgb, alpha):

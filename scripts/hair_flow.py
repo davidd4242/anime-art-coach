@@ -82,6 +82,30 @@ def recover(labels, lab, ink, opaque):
     return joined
 
 
+def _cloth_contact(parts, opaque, cloth, size):
+    """Measure support below a taper, bridging only undecided opaque labels."""
+    if not parts.size:
+        return 0.0
+    fabric = np.isin(parts, cloth) & opaque
+    direct = fabric[:size]
+    undecided = (parts == 0) & opaque
+    # A narrow, white cuff can lose its semantic votes on resizing. Look
+    # down at most one more window, in the same column. A different part
+    # or even one transparent sample stops the search. Nothing in this
+    # window becomes writable, including the unassigned pixels.
+    if (
+        direct.mean() >= 0.18
+        or undecided[:size].mean() < 0.25
+        or len(parts) < 2 * size
+        or fabric[size:].mean() < 0.25
+    ):
+        return float(direct.mean())
+    reach = fabric.copy()
+    for row in range(len(parts) - 2, -1, -1):
+        reach[row] |= undecided[row] & reach[row + 1]
+    return float(reach[:size].mean())
+
+
 def _ribbons(lab, ids, names, opaque, limit):
     """A narrow connected warm surface between two sustained pale banks."""
     l, a, b = lab.transpose(2, 0, 1)
@@ -121,8 +145,8 @@ def _ribbons(lab, ids, names, opaque, limit):
         if min(low.mean(), high.mean()) < 0.52 or support < 0.47:
             continue
         size = max(3, round(0.009 * short))
-        continuation = ids[y + h - 1 : y + h + size - 1, max(0, left[-1] - size) : right[-1] + size]
-        contact = float(np.isin(continuation, cloth).mean())
+        continuation = np.s_[y + h - 1 : y + h + 2 * size - 1, max(0, left[-1] - size) : right[-1] + size]
+        contact = _cloth_contact(ids[continuation], opaque[continuation], cloth, size)
         yield p, np.column_stack([left, right, rows]), support, contact
 
 
@@ -346,6 +370,44 @@ def _references(lab, locks, tracks, eligible):
     return result
 
 
+def _stain_regions(cc, stats, light, locks, references, limit):
+    """Split a joined colour mask only when both locks have independent donors."""
+    short = min(locks.shape)
+    minimum = max(14, 0.000006 * short**2)
+    for i in range(1, len(stats)):
+        x, y, w, h, count = map(int, stats[i])
+        if count < minimum or y < limit or max(w, h) > 0.075 * short:
+            continue
+        view = np.s_[y : y + h, x : x + w]
+        mask = (cc[view] == i) & light[view]
+        owners = locks[view]
+        numbers = owners[mask]
+        if not len(numbers):
+            continue
+        keys, amounts = np.unique(numbers, return_counts=True)
+        k = int(keys[np.argmax(amounts)])
+        if amounts.max() >= 0.55 * len(numbers):
+            if k in references:
+                yield k, (x, y, w, h), mask
+            continue
+        # A close pair can share a pixel after reduction. Verify each
+        # connected fragment from scratch, never borrowing the other
+        # lock's colour, shape, unlabelled pixels or permission to write.
+        members = [
+            int(j)
+            for j, area in zip(keys, amounts, strict=True)
+            if j in references and area >= max(minimum, 0.25 * len(numbers))
+        ]
+        if len(members) < 2:
+            continue
+        for k in members:
+            n, labels, pieces, _ = cv2.connectedComponentsWithStats(np.uint8(mask & (owners == k)))
+            for j in range(1, n):
+                u, v, a, b, area = map(int, pieces[j])
+                if area >= minimum:
+                    yield k, (x + u, y + v, a, b), labels[v : v + b, u : u + a] == j
+
+
 def pale_fixes(fields, rgb, lab, ids, names, opaque, ink, allowed, grid, limit, locks, tracks):
     """Remove pink remnants from pale locks, retaining cool, value-dependent shadows."""
     l, a, b = lab.transpose(2, 0, 1)
@@ -361,27 +423,20 @@ def pale_fixes(fields, rgb, lab, ids, names, opaque, ink, allowed, grid, limit, 
     seeds = np.uint8(light)
     if short * 0.0015 >= 2:
         seeds = cv2.morphologyEx(seeds, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-    n, cc, stats, _ = cv2.connectedComponentsWithStats(seeds)
+    _, cc, stats, _ = cv2.connectedComponentsWithStats(seeds)
     donor = (tone < 5.6) & (a < 14) & (l > 68) & hair & (np.abs(b) < 17) & (ink < 0.09) & allowed
     references = _references(lab, locks, tracks, donor)
-    for i in range(1, n):
-        x, y, w, h, count = map(int, stats[i])
-        if count < max(14, 0.000006 * short**2) or y < limit or max(w, h) > 0.075 * short:
-            continue
+    for k, (x, y, w, h), mask in _stain_regions(cc, stats, light, locks, references, limit):
         view = np.s_[y : y + h, x : x + w]
-        mask = (cc[view] == i) & light[view]
-        numbers = locks[view][mask]
-        if not len(numbers):
-            continue
-        k = int(np.bincount(numbers).argmax())
-        if k not in references or (numbers == k).mean() < 0.55 or np.percentile(tone[view][mask], 90) < 8.6:
+        if np.percentile(tone[view][mask], 90) < 8.6:
             continue
         if (ink[view][mask] > 0.08).mean() > 0.14 or np.median(border[view][mask]) < max(2, 0.0015 * short):
             continue
         radius = max(2, round(short * 0.0024))
         u, v = max(0, x - radius), max(0, y - radius)
         sl = np.s_[v : y + h + radius, u : x + w + radius]
-        island = (cc[sl] == i) & light[sl] & (locks[sl] == k)
+        island = np.zeros_like(light[sl])
+        island[y - v : y - v + h, x - u : x - u + w] = mask & (locks[view] == k)
         if island.sum() < 12:
             continue
         coordinates, tree, values, mid, bank, row = references[k]
@@ -401,7 +456,7 @@ def pale_fixes(fields, rgb, lab, ids, names, opaque, ink, allowed, grid, limit, 
             continue
         # A partial recolouring of a thin inked edge can produce a dotted
         # line. Require a real body, or opposed pale banks across the lock.
-        core_radius = float(cv2.distanceTransform(np.uint8(island), cv2.DIST_L2, 5).max())
+        core_radius = float(cv2.distanceTransform(np.uint8(island), cv2.DIST_L2, cv2.DIST_MASK_PRECISE).max())
         step = max(3, round(short * 0.003))
         across = np.arange(1, step + 1)
         if row["scan_axis"] == "y":
@@ -422,7 +477,13 @@ def pale_fixes(fields, rgb, lab, ids, names, opaque, ink, allowed, grid, limit, 
             continue
         flank = float(np.mean(bilateral[centre]))
         risk = float(np.mean(hostile[centre]))
-        if core_radius < max(1.4, short * 0.00084) and (flank < 0.82 or np.median(l[sl][island]) < 89):
+        # A diagonally resolved 3-pixel core is only sqrt(2) pixels from
+        # its edge. Require a clear colour break and pale banks on
+        # this track before accepting one as a body at a small scale.
+        thin = core_radius < 1.5 and (flank < 0.25 or shift < 7)
+        if (core_radius < max(1.4, short * 0.00084) or thin) and (
+            flank < 0.82 or np.median(l[sl][island]) < 89
+        ):
             continue
         if risk > 0.43 or (risk > 0.16 and core_radius < short * 0.00165):
             continue
@@ -485,6 +546,38 @@ def pale_fixes(fields, rgb, lab, ids, names, opaque, ink, allowed, grid, limit, 
         allowed[sl] &= ~(amount > 0)
 
 
+def _parallel_tints(fields, lab, ids, opaque):
+    """Flag matching fine, low-contrast accents on a continuous head of hair."""
+    marks = []
+    short = min(ids.shape)
+    for field in fields:
+        if field.info["core_radius"] > max(1.5, 0.0015 * short) or field.info["tone_excess"] > 9:
+            continue
+        y, x = np.where(field.mask())
+        points = np.column_stack([x + field.box[0], y + field.box[1]])
+        if len(points) < 4:
+            continue
+        variance, axes = np.linalg.eigh(np.cov(points.T))
+        if variance[-1] < 12 * variance[0]:
+            continue
+        colour = np.median(lab[points[:, 1], points[:, 0]], axis=0)
+        marks.append((field, points.mean(0), axes[:, -1], colour))
+    if len(marks) < 2:
+        return
+    # Adjacent narrow marks can be two parts of the same taper, or a
+    # repeated light. They support a veto only, never a colour transfer.
+    tree = cKDTree([m[1] for m in marks])
+    for i, j in sorted(tree.query_pairs(max(4, 0.009 * short))):
+        a, p, axis, colour = marks[i]
+        b, q, tangent, other = marks[j]
+        if a.part_id != b.part_id or abs(axis @ tangent) < 0.95 or np.linalg.norm(colour - other) > 4.5:
+            continue
+        x, y = np.rint(np.linspace(p, q, 2 + int(np.linalg.norm(q - p)))).astype(int).T
+        if (opaque[y, x] & (ids[y, x] == a.part_id)).all():
+            a.info["tint_peer"] = b.box
+            b.info["tint_peer"] = a.box
+
+
 def plan(fields, rgb, lab, ids, names, opaque, ink, available, grid, pose, locks, tracks, pale):
     # A ribbon ornament, dyed bangs and fine glints near the eyes have
     # different evidence. Only judge the visible long hair below the shoulders.
@@ -502,4 +595,6 @@ def plan(fields, rgb, lab, ids, names, opaque, ink, available, grid, pose, locks
     for f in fields[start:]:
         x, y, r, b = f.box
         free[y:b, x:r] &= ~f.mask()
+    start = len(fields)
     pale_fixes(fields, rgb, lab, ids, names, opaque, ink, free, grid, limit, locks, tracks)
+    _parallel_tints(fields[start:], lab, ids, opaque)
