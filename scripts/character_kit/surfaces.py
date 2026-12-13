@@ -95,12 +95,19 @@ def zones(raw, labels, info, depth=None):
         # A horizontal "below knees" cut catches long trains, streamers and
         # petticoats. Require an ankle/leg corridor before calling it footwear.
         corridor = np.zeros_like(visible)
+        under_ankle = np.zeros_like(visible)
         for hip, knee, ankle, dist in legs:
             span = np.linalg.norm(ankle - knee)
             radius = float(np.clip(0.23 * span, 0.028 * hh, 0.054 * hh))
             ankle_area = ((x - ankle[0]) / (radius * 1.05)) ** 2 + ((y - ankle[1]) / (0.14 * hh)) ** 2 < 1
             shank_area = (dist < radius * 0.74) & (y > knee[1] - 0.1 * span)
             corridor |= shank_area | ankle_area
+            # A narrow platform can extend just below the end of the ankle
+            # ellipse. It follows the foot vertically, unlike a lateral train.
+            under_ankle |= (
+                (np.abs(x - ankle[0]) < 0.81 * radius) & (y > ankle[1]) & (y < ankle[1] + 0.155 * hh)
+            )
+        corridor |= under_ankle
         feet &= corridor
         # Let long folds cross the ankle corridor when both sides of that
         # artificial boundary demonstrably belong to one continuous wash.
@@ -109,9 +116,14 @@ def zones(raw, labels, info, depth=None):
         warm = (lab[:, :, 1] > 4.0) & (lab[:, :, 2] > -5.0)
         pieces = (oldfeet | names["fabric"] | names["hardware"]) & visible & neutral & (light > 35) & ~warm
         pieces = cv2.morphologyEx(np.uint8(pieces), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
-        n, cc, stats, _ = cv2.connectedComponentsWithStats(np.uint8(pieces), connectivity=4)
-        exterior = np.bincount(cc[~corridor & pieces], minlength=n)
-        shared = (exterior >= 0.18 * stats[:, 4]) & (exterior > max(40, 0.002 * fw**2))
+        n, cc, _stats, _ = cv2.connectedComponentsWithStats(np.uint8(pieces), connectivity=4)
+        # Only include the portion that was labelled footwear. A stocking
+        # continuing up the same leg is outside the *lower* leg test by
+        # definition. It must not vote for reclassifying the ankle as a train.
+        members = oldfeet & pieces
+        exterior = np.bincount(cc[~corridor & members], minlength=n)
+        lower = np.bincount(cc[members], minlength=n)
+        shared = (exterior >= 0.18 * lower) & (exterior > max(40, 0.002 * fw**2))
         shared[0] = False
         feet &= ~shared[cc]
     zone[feet] = ID["footwear"]

@@ -59,6 +59,8 @@ python scripts/character.py replay subject.png run/fit
 
 ## 生成后依次检查
 
+角色校色和赛璐珞平涂可直接使用[色彩流程](CALIBRATION.md)。若只需要局部改色或内部描线，沿用下面的分步检查。比例图作为空间参考，重绘时按体块与重心重新刻画面颊、下巴、大腿和脚部轮廓。
+
 下例假定图像模型输出 `drawn.png`。最后一步适合有透明背景的独立立绘。
 
 ```sh

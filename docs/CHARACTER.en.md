@@ -35,6 +35,8 @@ Inspect `run/guide/generation.json` and submit the files in its reference order 
 
 ## Check a generated illustration
 
+For a fixed character key, post-generation calibration and flat colour editions, follow [the colour guide](CALIBRATION.en.md). Use a deformed figure for visual proportions. Let the generator redraw cheeks, jaw, thighs and feet with natural contours.
+
 ```sh
 python scripts/character.py check run/base drawn.png run/check --brief run/guide
 python scripts/character.py repair drawn.png run/candidates

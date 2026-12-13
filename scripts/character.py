@@ -41,6 +41,45 @@ def parser():
             p.add_argument("--style", type=Path, required=True)
             p.add_argument("--strength", type=float, default=1.0)
             p.add_argument("--profile", choices=["reference", "gentle"], default="reference")
+    p = action("color-key", "从彩色原稿固定跨批次的色号、分区色彩统计和生图提示词")
+    arguments(p, "source", "output")
+    p.add_argument("--study", type=Path, help="同一原图的 read-style 结果")
+    p.add_argument("--guide", type=Path, help="加入同一个角色的比例和画法参考")
+    p.add_argument("--samples", type=Path, help="记录原生坐标和取色名称的 JSON")
+    p.add_argument("--space", choices=["auto", "srgb", "linear"], default="auto")
+    p.add_argument("--require-profile", action="store_true")
+    p = action("color-prompt", "为单项修改或局部重绘复用同一张色卡与原始参考")
+    arguments(p, "key", "output")
+    p.add_argument("--change", required=True, help="本轮唯一要修改的事项")
+    p.add_argument("--patch", type=Path, help="mask 生成的裁片目录")
+    p = action("calibrate", "线性光与 Lab 校色，支持共用色盘的图像目录和独立赛璐珞限色版", models=True)
+    arguments(p, "source", "output")
+    core = p.add_mutually_exclusive_group()
+    core.add_argument("--key", type=Path, help="冻结的 color-key 目录")
+    core.add_argument("--reference", type=Path, help="用同一张标准彩图对齐色彩统计")
+    p.add_argument("--study", type=Path, help="输入的 read-style 或 check 目录，批量可用按文件主名分组的目录")
+    p.add_argument("--ref-study", type=Path, help="标准彩图的 read-style 结果")
+    p.add_argument("--detect", action="store_true", help="没有分区记录时使用本地插画模型重新定位")
+    p.add_argument("--guard", type=Path, help="可选同图保护记录，严格限色版依然量化保护区")
+    p.add_argument("--layers", type=Path, help="同一成图的可见图层目录，用于细节版")
+    p.add_argument(
+        "--keep-layer", action="append", default=[], help="细节版保留指定可见图层的校色结果，可重复"
+    )
+    p.add_argument("--space", choices=["auto", "srgb", "linear"], default="auto")
+    p.add_argument("--require-profile", action="store_true")
+    p.add_argument("--mode", choices=["auto", "reinhard", "histogram", "median", "none"], default="auto")
+    p.add_argument("--strength", type=float, default=0.8)
+    p.add_argument("--boost", type=float, default=0.16)
+    p.add_argument("--colors", nargs="+", type=int, default=[], help="另外生成限色版，例如 16 32 64")
+    p.add_argument("--filter", choices=["none", "bilateral", "guided", "both"], default="bilateral")
+    p.add_argument("--radius", type=int, default=3)
+    p.add_argument("--sigma", type=float, default=5.5)
+    p.add_argument("--nearest", type=float, default=1.0, help="可选色块最近邻缩放再复原，0.90 至 1")
+    p.add_argument("--reuse", type=Path, help="复用已生成的 palettes.json")
+    p.add_argument("--strict-only", action="store_true", help="省略另存的细节保护版")
+    p = action("polish-cel", "从细节版另存线稿与透明外轮廓优化，不修改原版或严格限色版")
+    arguments(p, "calibration", "output")
+    p.add_argument("--count", type=int, default=64, help="要处理的细节版对应的基础色盘大小")
     p = action("read-style", "在彩色原图上测量分区明暗、饱和度、线条、边缘和局部高彩", models=True)
     arguments(p, "source", "output")
     p = action("restyle", "保留角色和服饰色系，迁移参考明暗、对比度和饱和度，输出画法指导图")
@@ -65,6 +104,8 @@ def parser():
     p = action("check", "对生成图重新定位、检查细节并导出保护蒙版", models=True)
     arguments(p, "package", "generated", "output")
     p.add_argument("--brief", type=Path, help="关联 restyle 输出目录，重测各个材质的明暗和饱和度")
+    p.add_argument("--color-key", type=Path, help="核对后自动按已固定的角色色卡执行校色")
+    p.add_argument("--colors", nargs="+", type=int, help="与 --color-key 一起使用，输出严格限色版及细节版")
     p = action("review", "接收视觉复核模块的定位和关系判断，建立校正后的保护区")
     arguments(p, "generated", "audit", "verdict", "output")
     p = action("layers", "按视觉模型给出的层序分离可见像素和不可见范围假设")
@@ -132,6 +173,53 @@ def run(a):
     if cmd == "verify":
         info = package.verify(a.package)
         return {"source": info["source_sha256"], "cutouts": info["cutouts"], "colors": info["colors"]}
+    if cmd == "color-prompt":
+        from character_kit.colour_key import prompt
+
+        return prompt(a.key, a.output, a.change, a.patch)
+    if cmd == "calibrate":
+        from character_kit.finish_colour import run as calibrate
+
+        return calibrate(
+            a.source,
+            a.output,
+            key=a.key,
+            reference=a.reference,
+            study=a.study,
+            ref_study=a.ref_study,
+            models=a.models if a.detect else None,
+            guard=a.guard,
+            layers=a.layers,
+            keep_layers=a.keep_layer,
+            space=a.space,
+            require_profile=a.require_profile,
+            mode=a.mode,
+            strength=a.strength,
+            boost=a.boost,
+            colors=a.colors,
+            method=a.filter,
+            radius=a.radius,
+            sigma=a.sigma,
+            nearest=a.nearest,
+            reuse=a.reuse,
+            details=not a.strict_only,
+        )
+    if cmd == "polish-cel":
+        from character_kit.finish_colour import polish
+
+        return polish(a.calibration, a.output, a.count)
+    if cmd == "color-key":
+        from character_kit.colour_key import make
+
+        return make(
+            a.source,
+            a.output,
+            study=a.study,
+            guide=a.guide,
+            samples=a.samples,
+            space=a.space,
+            require_profile=a.require_profile,
+        )
     if cmd == "read-style":
         from character_kit.paint_reading import analyze
 
@@ -163,7 +251,26 @@ def run(a):
     if cmd == "check":
         from character_kit.audit import compare
 
-        return compare(a.package, a.generated, a.output, a.models, a.brief)
+        if a.colors and not a.color_key:
+            raise ValueError("--colors in check requires a fixed --color-key")
+        if a.color_key:
+            from character_kit.colour_key import verify as verify_colours
+
+            if verify_colours(a.color_key)["source_sha256"] != package.verify(a.package)["source_sha256"]:
+                raise ValueError("Wrong character palette")
+        result = compare(a.package, a.generated, a.output, a.models, a.brief, appearance=bool(a.color_key))
+        if a.color_key:
+            from character_kit.finish_colour import run as calibrate
+
+            result["colour_outputs"] = calibrate(
+                a.generated,
+                a.output / "colour",
+                key=a.color_key,
+                study=a.output / "appearance",
+                colors=a.colors or (),
+                method="both",
+            )
+        return result
     if cmd == "review":
         from character_kit.audit import confirm
 

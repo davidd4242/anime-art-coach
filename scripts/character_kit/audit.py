@@ -116,7 +116,7 @@ def locate(item, part, source, obs, feature, transfer):
     }
 
 
-def compare(package, source, out, models, brief=None):
+def compare(package, source, out, models, brief=None, *, appearance=False):
     from . import paint_reading, protection, tone
 
     package, out = Path(package), Path(out)
@@ -153,10 +153,11 @@ def compare(package, source, out, models, brief=None):
     )
     write(out / "identity.json", identity)
     paint = None
-    if brief is not None:
+    if brief is not None or appearance:
         paint, _, _ = paint_reading.study(
             master, raw, maps["labels"], info, maps["depth"], out / "appearance"
         )
+    if brief is not None:
         ref = read(Path(brief) / "reference/reading.json")
         write(out / "paint-comparison.json", paint_reading.differences(ref, paint))
     write(out / "protection.json", guards)

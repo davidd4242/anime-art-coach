@@ -4,6 +4,8 @@
 
 Open the extracted project root in Codex and ask the assistant to read this guide and the [usage guide](../../docs/USAGE.en.md). The Python renderer works locally without an image-generation service.
 
+Use [the colour workflow](../../docs/CALIBRATION.en.md) for Codex illustration runs. Keep one original-derived key. Supply the same reference images and final colour card, preserve the actual prompt, then run `check --color-key` or `calibrate --key` on each new result. The deformed guide communicates approximate proportions. Redraw local anatomy naturally. For flat painting, include the cel instructions and exclusions. Use `--reuse` for a shared batch palette. Verify both outputs separately and keep optional edge work separate from the alpha-preserving original.
+
 For character illustration, run `protect` before generation to capture the palette, lighting, face and costume. Use `transfer` and `restyle` only for an explicit style request. Recompute geometry from the character original. Keep the hair and eye colour families, costume and object order unless the user asks for a redesign. Inspect the original colour reference, material regions and actual guides before generation. Re-detect the output with `check` and review candidate marks before painting. Global averages alone cannot establish a match. See [Character tools](../../docs/CHARACTER.en.md).
 
 1. Identify the original input and any supplied final image. Feed the original to the renderer.
