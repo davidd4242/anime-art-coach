@@ -60,6 +60,61 @@ class PlaneTests(unittest.TestCase):
             self.assertEqual(int(study.light.max()), 0)
             self.assertEqual(int(study.shade.max()), 0)
 
+    def test_pale_skin_requires_more_than_a_screen_coefficient(self):
+        ids, roles, ink, parts = materials()
+        parts[0]["part"] = "arm"
+        screen = np.zeros_like(ink)
+        screen[10:36, 28:120] = 1
+        screen[77:110, 82:84] = 1
+        for colour in ([255, 255, 255], [255, 245, 235]):
+            rgb = np.full((*ids.shape, 3), colour, np.float32) / 255
+            rgb[73:115, 50:105] *= 0.72
+            rgb[77:110, 82:84] = np.float32(colour) / 255
+            study = paint_planes.read(to_lab(rgb), ids, parts, ids > 0, ink, roles, screen)
+            self.assertFalse(study.light[10:36, 28:120].any())
+            self.assertGreaterEqual(study.light[85, 82], 128)
+            self.assertGreaterEqual(study.shade[85, 70], 128)
+
+    def test_contour_separates_fills_but_a_hard_shadow_stays_on_the_cloth(self):
+        rgb = np.full((160, 180, 3), 0.94, np.float32)
+        rgb[:, :66] = 0.52
+        shared, _, _ = fit(rgb, "dress")
+        self.assertEqual(shared.regions[60, 30], shared.regions[60, 105])
+        self.assertGreaterEqual(shared.shade[60, 30], 128)
+        rgb[:, 66:68] = 0.22
+        split, parts, _ = fit(rgb, "dress")
+        self.assertNotEqual(split.regions[60, 30], split.regions[60, 105])
+        self.assertEqual(split.shade[60, 30], 0)
+        self.assertEqual(split.light[60, 105], 0)
+        self.assertEqual(sum(p["pixels"] for p in split.palette), rgb.shape[0] * rgb.shape[1])
+        stack = Stack(rgb, np.ones_like(rgb), np.zeros_like(rgb), np.zeros((*rgb.shape[:2], 4), np.float32))
+        base, shadow, _, _ = paint_planes.separate(stack, split, parts)
+        np.testing.assert_allclose(base[60, 30], rgb[60, 30] * 255, atol=1)
+        self.assertGreaterEqual(shadow[60, 30, 0], 254)
+
+    def test_separate_islands_of_one_colour_need_their_own_boundary(self):
+        # A dark insert and a cast shadow can have the same RGB.
+        rgb = np.full((160, 180, 3), 0.94, np.float32)
+        rgb[15:145, 15:75] = 0.21
+        rgb[17:143, 17:73] = 0.57
+        rgb[42:75, 112:137] = 0.57
+        study, _, _ = fit(rgb, "dress")
+        self.assertNotEqual(study.regions[55, 52], study.regions[55, 122])
+        self.assertEqual(study.regions[55, 122], study.regions[55, 100])
+        self.assertEqual(study.shade[55, 52], 0)
+        self.assertGreaterEqual(study.shade[55, 122], 128)
+
+    def test_unseen_gap_does_not_prove_a_separating_outline(self):
+        ids, roles, ink, parts = materials()
+        parts[0]["part"] = "dress"
+        rgb = np.full((*ids.shape, 3), 0.9, np.float32)
+        rgb[:, :66] = 0.57
+        rgb[:, 66:68] = 0.18
+        ids[:, 66:68] = 0
+        study = paint_planes.read(to_lab(rgb), ids, parts, ids > 0, ink, roles)
+        self.assertEqual(study.regions[55, 52], study.regions[55, 122])
+        self.assertFalse(study.regions[:, 66:68].any())
+
     def test_shadow_is_not_flat_pigment(self):
         rgb = np.full((160, 180, 3), [255, 238, 225], np.float32) / 255.0
         rgb[82:125] = np.float32([230, 183, 179]) / 255.0

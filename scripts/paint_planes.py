@@ -162,6 +162,97 @@ def _units(ids, parts, ok, lab, roles, ink):
         yield sl, part, key, m, good
 
 
+def _enclosed(values, labels, k, area, ink, reach):
+    """Measure ink between fills for each island, ignoring the outside silhouette."""
+    island = labels == k
+    count, component = cv2.connectedComponents(np.uint8(island))
+    inside = cv2.erode(np.uint8(island), np.ones((3, 3), np.uint8)) > 0
+    y, x = np.where(island & ~inside)
+    owner = component[y, x]
+    level = values[y, x]
+    height, width = area.shape
+    pairs = np.zeros(count, np.int64)
+    walls = np.zeros_like(pairs)
+    for dy, dx in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+        lowest = level
+        line = np.zeros_like(level)
+        valid = np.ones(len(y), bool)
+        for d in range(1, reach + 1):
+            i = (y + dy * d).clip(0, height - 1)
+            j = (x + dx * d).clip(0, width - 1)
+            target = labels[i, j]
+            valid &= area[i, j]
+            contact = valid & (target != 0) & (target != k)
+            # A colour step alone, however sharp, is not an outline.
+            wall = (lowest < np.minimum(level, values[i, j]) - 3.0) | (line > 0.18)
+            pairs += np.bincount(owner[contact], minlength=count)
+            walls += np.bincount(owner[contact & wall], minlength=count)
+            valid &= target == 0
+            if not valid.any():
+                break
+            lowest = np.minimum(lowest, values[i, j])
+            line = np.maximum(line, ink[i, j])
+    # A repeated colour can occur both inside a sewn inset and as an
+    # ordinary cast shadow. Never pool outline votes between the islands.
+    enough = np.bincount(component.ravel(), minlength=count) >= 16
+    accepted = enough & (pairs >= 8) & (walls >= 0.60 * pairs)
+    return accepted[component]
+
+
+def _separate_flats(z, area, good, ink, scale):
+    """Split distinct, outlined fills that share one broad semantic label."""
+    samples = z[good]
+    if len(samples) < 256:
+        return
+    # Narrow L* peaks are just a fast shortlist. Check a* and b* as well,
+    # then require direct evidence of separating lines between these fills.
+    keys = np.rint(samples[:, 0] * 4).astype(np.int16)
+    bins = np.bincount(keys, minlength=401)
+    order = np.argsort(-bins, kind="stable")[:6]
+    if bins[order[:4]].sum() < 0.87 * len(samples):
+        return
+    labels = np.zeros_like(area, np.uint8)
+    y, x = np.where(good)
+    levels = []
+    for val in order:
+        if bins[val] < max(64, 0.003 * len(samples)):
+            break
+        chosen = keys == val
+        tone = np.median(samples[chosen], axis=0)
+        if any(np.linalg.norm(t - tone) < 3 for t in levels):
+            continue
+        keep = np.linalg.norm(samples[chosen] - tone, axis=1) < 1.0
+        if keep.mean() < 0.85:
+            continue
+        # A long, thin contour may itself be a frequent colour. It cannot
+        # serve as the neighbouring fill for either of the two real swatches.
+        block = np.zeros_like(labels)
+        block[y[chosen][keep], x[chosen][keep]] = 1
+        solid = cv2.morphologyEx(block, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        if np.count_nonzero(solid) < 20:
+            continue
+        levels.append(tone)
+        # Opening tests that a colour has a body. Preserve its original
+        # geometry when measuring the gap to another colour.
+        labels[block > 0] = len(levels)
+    for k in range(2, len(levels) + 1):
+        block = _enclosed(z[..., 0], labels, k, area, ink, max(4, round(0.005 * scale)))
+        if block.any():
+            yield block
+
+
+def _surfaces(lab, ids, parts, opaque, ink, roles):
+    for sl, part, kind, area, good in _units(ids, parts, opaque, lab, roles, ink):
+        if kind not in ("dyed", "fabric_gradient"):
+            for block in _separate_flats(lab[sl], area, good, ink[sl], min(ids.shape)):
+                if (block & (roles[sl] == hm.GROUP)).any() or (good & ~block).sum() < 64:
+                    continue
+                yield sl, part, "outlined_fill", block, block
+                area = area & ~block
+                good = good & ~block
+        yield sl, part, kind, area, good
+
+
 def rim_signal(z, solid, scale):
     """Ask whether the hue crest actually straddles a lit and a dark bank."""
     l, a, _ = z.transpose(2, 0, 1)
@@ -194,6 +285,8 @@ def rim_signal(z, solid, scale):
 
 
 def _classify(z, m, good, base, kind, scale, roles):
+    if kind == "outlined_fill":
+        return tuple(np.zeros_like(z[..., 0]) for _ in range(3))
     l, a, b = z.transpose(2, 0, 1)
     L, A, B = base if base.ndim == 1 else base.transpose(2, 0, 1)
     r = max(5, round(scale * 0.014))
@@ -293,11 +386,12 @@ def read(lab, ids, parts, opaque, ink, roles, screen=None):
     edge = np.zeros_like(shade)
     palette = []
     pigment = np.zeros_like(lab, np.float32)
-    for sl, part, kind, m, good in _units(ids, parts, opaque, lab, roles, ink):
+    for sl, part, kind, m, good in _surfaces(lab, ids, parts, opaque, ink, roles):
         if good.sum() < 64:
             continue
         z = lab[sl]
         quant = {
+            "outlined_fill": (0, 100),
             "skin": (67, 84),
             "white": (85, 96),
             "dyed": (49, 72),
@@ -331,7 +425,19 @@ def read(lab, ids, parts, opaque, ink, roles, screen=None):
         if kind == "skin" and screen is not None:
             # Combine the initial layer fit with local contrast. Saturated
             # eyelashes, features and background never enter this sample.
-            h = (0.60 * screen[sl] + 0.40 * h) * good
+            reflected = screen[sl]
+            # A clipped white or pale flat can have large screen coefficients
+            # even when it carries no extra light. Keep a same-colour stroke
+            # if darker skin is visible on both flanks.
+            distance_sq = np.sum((z - v) ** 2, axis=2)
+            near = good & (distance_sq < 1.0)
+            flat_count = np.count_nonzero(good & (distance_sq < 0.02))
+            if flat_count > 0.40 * good.sum() and np.any(reflected[near]):
+                ridge = _paired(
+                    z[..., 0], good, near & (reflected > 0), max(3, round(0.0055 * min(ids.shape)))
+                )
+                reflected = np.where(near, reflected * ease((ridge - 0.45) / 1.7), reflected)
+            h = (0.60 * reflected + 0.40 * h) * good
         # Exclude only ink that actually obscures the underlying colour.
         s *= ease((0.6 - ink[sl]) / 0.45)
         h *= ease((0.52 - ink[sl]) / 0.42)
