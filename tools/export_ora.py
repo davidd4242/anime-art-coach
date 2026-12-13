@@ -85,7 +85,9 @@ def export(source, folder, destination):
         ("form/pose", "关节投影与不确定点"),
         ("form/folds", "衣褶方向与固定点"),
         ("form/locks", "发束可见段"),
+        ("form/order", "发束前后与相接关系"),
         ("form/brushes", "取样后的笔触路径"),
+        ("form/crossings", "交错发束保护"),
         ("eye_locations", "眼睑与瞳孔候选"),
         ("targets", "网格与问题框"),
         ("parts", "部位标注"),
@@ -131,7 +133,15 @@ def export(source, folder, destination):
         "turn": "转面阴影",
         "contact": "接触暗边",
         "bounce": "反光",
+        "highlight": "发束高光",
+        "spill": "边缘串色",
+        "spot": "局部色斑",
+        "transition": "顺束色阶",
+        "skin": "肤色协调",
+        "gradient": "发色过渡",
     }
+    stages = {}
+    automated = report["params"].get("auto_paint")
     for i, record in enumerate(report["patches"], 1):
         if record["status"] != "applied":
             continue
@@ -150,7 +160,23 @@ def export(source, folder, destination):
         title = f"{i:02} · {names[record['action']]} · {record['address']}"
         if record.get("stroke_id"):
             title = record["stroke_id"] + " · " + names[record["action"]] + " · " + record["address"]
-        add(paint, title, encoded(Image.fromarray(patch)), "svg:src-atop", l, t)
+        if automated:
+            stage = {
+                "spill": "局部修色",
+                "transition": "局部修色",
+                "spot": "局部修色",
+                "skin": "肤色协调",
+                "gradient": "同束渐变与内线修复",
+                "highlight": "发束高光",
+                "bounce": "反光",
+                "turn": "发束阴影" if record.get("material") == "hair" else "衣褶转面",
+                "contact": "翻折与接触阴影",
+            }.get(record["action"], "原有轮廓修复")
+            if stage not in stages:
+                stages[stage] = group(paint, stage, True, "svg:src-atop")
+            add(stages[stage], title, encoded(Image.fromarray(patch)), "svg:src-over", l, t)
+        else:
+            add(paint, title, encoded(Image.fromarray(patch)), "svg:src-atop", l, t)
     if not np.array_equal(claimed, delta):
         raise ValueError("Change outside the recorded patches")
     add(paint, "原稿", encoded(Image.fromarray(before)))

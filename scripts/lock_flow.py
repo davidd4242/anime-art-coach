@@ -79,7 +79,7 @@ def _tracks(lab, mask, unit):
     return output
 
 
-def trace_locks(rgb, ids, names, grid):
+def trace_locks(rgb, ids, names, grid, *, profiles=False):
     """Track within a semantic part. Never join across a gap in coverage."""
     unit = max(1.0, min(grid.width, grid.height) / 590.0)
     height = max(15, round(13 * unit))
@@ -132,6 +132,13 @@ def trace_locks(rgb, ids, names, grid):
                     "axis_rgb": np.rint(255 * np.median(values, axis=0)).astype(int).tolist(),
                 }
             )
+            if profiles:
+                record = records[-1]
+                record["width_profile"] = widths[idx].astype(int).tolist()
+                record["scan_axis"] = "x" if transposed else "y"
+                record["arc_length"] = round(
+                    float(np.linalg.norm(np.diff(axis[idx], axis=0), axis=1).sum()), 1
+                )
     return locks, records
 
 
@@ -278,3 +285,74 @@ def advisory_parts(coverage, pose, ids, names, z, reviewed):
         types[offset] = "possible_hair"
         keep |= mask
     return active, types, keep
+
+
+def complete_sections(locks, records, ids, ink, depth):
+    """Repair single-row tracking dropouts only between agreeing visible sections."""
+    recovered = 0
+    horizontal = np.zeros(int(locks.max()) + 1, bool)
+    for row in records:
+        horizontal[row["id"]] = row.get("scan_axis", "y") == "x"
+    for order in (0, 1):
+        view = locks if order == 0 else locks.T
+        parts = ids if order == 0 else ids.T
+        pen = ink if order == 0 else ink.T
+        z = depth if order == 0 else depth.T
+        above, mid, below = view[:-2], view[1:-1], view[2:]
+        same = (mid == 0) & (above == below) & (above > 0) & (pen[1:-1] < 0.07)
+        same &= (parts[:-2] == parts[1:-1]) & (parts[1:-1] == parts[2:]) & (parts[1:-1] != 0)
+        same &= (horizontal[above] == bool(order)) & (abs(z[:-2] - z[2:]) < 0.18)
+        mid[same] = above[same]
+        recovered += int(same.sum())
+    counts = np.bincount(locks.ravel(), minlength=len(records) + 1)
+    for row in records:
+        row["pixels"] = int(counts[row["id"]])
+    return recovered
+
+
+def crossing_guard(rgb, locks, records):
+    """Detect repeated oblique crossings on a lock, including plaits and dense overlaps."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    scale = max(0.65, min(locks.shape) / 2000)
+    blurred = cv2.GaussianBlur(gray, (0, 0), scale)
+    grad = np.stack([cv2.Sobel(blurred, cv2.CV_32F, *order, scale=255 / 8) for order in ((1, 0), (0, 1))], 2)
+    skip = []
+    for row in records:
+        axis = np.float64(row["axis"])
+        if len(axis) < 6 or row["part"] != "hair":
+            continue
+        arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(axis, axis=0), axis=1))]
+        along = np.arange(0.0, arc[-1], max(1.0, scale))
+        if len(along) < 16:
+            continue
+        centers = np.stack([np.interp(along, arc, s) for s in axis.T], axis=1)
+        tangent = np.gradient(centers, axis=0)
+        tangent /= np.maximum(0.01, np.linalg.norm(tangent, axis=1, keepdims=True))
+        normal = tangent[:, ::-1] * np.array([1.0, -1.0])
+        section = (
+            centers[:, None, :]
+            + normal[:, None, :] * np.linspace(-0.44, 0.44, 13)[None, :, None] * row["median_width"]
+        )
+        x, y = np.rint(section).astype(int).transpose(2, 0, 1)
+        x, y = x.clip(0, gray.shape[1] - 1), y.clip(0, gray.shape[0] - 1)
+        v = grad[y, x]
+        t = np.sum(v * tangent[:, None, :], axis=2)
+        n = np.sum(v * normal[:, None, :], axis=2)
+        skew = (abs(t) > max(1.55, 2.1 / scale)) & (abs(t) > 0.46 * abs(n)) & (locks[y, x] == row["id"])
+        turns = np.flatnonzero(skew.sum(1) >= 3)
+        events = int(np.sum(np.diff(turns) > 3))
+        signs = np.sum(skew & (t * n < 0))
+        dual = min(signs, skew.sum() - signs) / max(skew.sum(), 1)
+        ratio = float(skew.mean())
+        # Densely interwoven strands may not leave any entirely empty
+        # section. Also count alternating gradient peaks along the centre.
+        if ratio > 0.23 and dual > 0.16:
+            from scipy.signal import find_peaks
+
+            peaks, _ = find_peaks(np.mean(abs(t) * skew, axis=1), distance=4, prominence=1.25)
+            events = max(events, len(peaks))
+        crowded = bool(ratio > 0.066 and dual > 0.12 and events >= 4)
+        row.update(crossing_rate=round(ratio, 4), crossing_count=events, interlaced=crowded)
+        if crowded:
+            skip.append(row["id"])
+    return np.isin(locks, skip)

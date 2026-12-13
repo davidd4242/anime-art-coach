@@ -14,6 +14,8 @@
 
 从[形体与上色指南](docs/FORM.md)可以尝试骨架和衣褶分析、发束跟踪及三种局部阴影。建议第一次用 `--studio --form-study --study-only` 只看分析图。
 
+新增[全自动分析和上色](docs/AUTOPAINT.md)。使用 `--studio --auto-paint --ora` 从一张原图推断骨架、衣褶支点、发束前后与颜色过渡，导出可独立开关的补笔组。可加 `--study-only` 先检查定位。
+
 ## 下载和运行
 
 | 版本 | 适合谁 |

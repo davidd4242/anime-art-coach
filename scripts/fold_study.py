@@ -133,14 +133,14 @@ def _flare(mask, ink=None):
     }
 
 
-def sleeve_supports(pins, ids, names, reviewed, ink=None):
-    """Only a reviewed sleeve can provide a local support. An artist pin takes precedence."""
+def sleeve_supports(pins, ids, names, eligible, ink=None):
+    """Only an eligible sleeve can provide a local support. An artist pin takes precedence."""
     occupied = {p.get("part_id") for p in pins.values() if p["origin"] == "guide"}
     for part, label in names.items():
         if label != "sleeve" or part in occupied:
             continue
         mask = ids == part
-        if np.any(mask & ~reviewed):
+        if np.any(mask & ~eligible):
             continue
         info = _flare(mask, ink)
         if info is None:
@@ -235,11 +235,11 @@ def relation(start, end, pins, scale):
     }
 
 
-def folds(rgb, ids, names, depth, ink, pins, grid, reviewed=None):
+def folds(rgb, ids, names, depth, ink, pins, grid, eligible=None):
     """Extract line-supported tonal transitions. A single edge is not proof of force."""
     attach(pins, ids, names)
-    if reviewed is not None:
-        sleeve_supports(pins, ids, names, reviewed, ink)
+    if eligible is not None:
+        sleeve_supports(pins, ids, names, eligible, ink)
     size = min(grid.width, grid.height)
     scale = min(1.0, 1250 / max(grid.width, grid.height))
     w, h = max(1, round(scale * grid.width)), max(1, round(scale * grid.height))
@@ -341,7 +341,9 @@ def preview(plate, segments, pins):
     for name, pin in pins.items():
         x, y = pin["at"]
         radius = pen * (2 if pin["origin"] == "pose" else 3)
-        color = {"pose": "#127684", "guide": "#ad4a20", "silhouette": "#74509f"}[pin["origin"]]
+        color = {"pose": "#127684", "guide": "#ad4a20", "silhouette": "#74509f", "edge": "#b44272"}[
+            pin["origin"]
+        ]
         d.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color, outline="white", width=2)
         if pin["origin"] != "pose":
             if "towards" in pin:

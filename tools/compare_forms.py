@@ -18,7 +18,7 @@ from export_ora import encoded, raster
 from PIL import Image
 
 TITLES = {"cel": "硬边 · 色块", "wash": "柔边 · 笔刷", "hybrid": "混合 · 主稿"}
-MODES = {"turn", "contact", "bounce"}
+MODES = {"turn", "contact", "bounce", "highlight"}
 
 
 def load(path):
@@ -47,6 +47,18 @@ def check_stroke(source, layer, image, active):
     active[sl] |= hit
 
 
+def _ungroup(group):
+    """Recover original patch order from the numbered image payloads."""
+    if not any(node.tag == "stack" for node in group):
+        return
+    strokes = sorted(group.iter("layer"), key=lambda el: el.get("src"))
+    for item in list(group):
+        group.remove(item)
+    for layer in strokes[:-1]:
+        layer.set("composite-op", "svg:src-atop")
+    group.extend(strokes)
+
+
 def combine(paths, destination):
     entries = {}
     for path in paths:
@@ -59,6 +71,7 @@ def combine(paths, destination):
     with ZipFile(primary / "result.ora") as source:
         root = ET.fromstring(source.read("stack.xml"))
         paint = next(g for g in root.find("stack") if g.get("visibility") == "visible")
+        _ungroup(paint)
         base = read_layer(source, paint[-1])
         protected = raster(primary / "protected.png", size, "L") != 0
         payload = {k: source.read(k) for k in source.namelist() if k != "stack.xml"}
@@ -89,6 +102,7 @@ def combine(paths, destination):
             doc = ET.fromstring(package.read("stack.xml"))
             group = next(g for g in doc.find("stack") if g.get("visibility") == "visible")
             applied = [r for r in report["patches"] if r["status"] == "applied"]
+            _ungroup(group)
             if len(group) != len(applied) + 1 or not np.array_equal(base, read_layer(package, group[-1])):
                 raise ValueError("Unexpected base or layer count")
             pairs = list(zip(group[:-1], applied))

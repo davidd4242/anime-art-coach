@@ -11,10 +11,15 @@ import contour_repair
 import cv2
 import detail_protection
 import eye_locator
+import figure_parts
 import form_color
 import form_pose
 import form_study
+import hair_gradient
+import illustration_models
+import local_colour
 import numpy as np
+import pigment_edge
 import studio_models
 from colorfix import load_source
 from eye_study import study_windows
@@ -96,7 +101,9 @@ def update_stack(stack, sl, hit, edited, action, brush, opacity):
     )
 
 
-def protection_masks(source, src, alpha, geometry, depth, labels, opaque, visible, explicit, locked):
+def protection_masks(
+    source, src, alpha, geometry, depth, labels, opaque, visible, explicit, locked, *, automatic=False
+):
     """Guard all reviewed marks. Only the contour brush may approach the alpha edge."""
     protected = ~visible | geometry.eyes | locked
     protected |= np.isin(labels, [PART_NAMES.index(n) for n in ("eyewear", "face", "eye", "ornament")])
@@ -106,8 +113,8 @@ def protection_masks(source, src, alpha, geometry, depth, labels, opaque, visibl
     )
     for weight in (
         explicit,
-        detail_protection.reviewed_mask(src, alpha),
-        detail_protection.previous_result_mask(source, opaque.shape),
+        None if automatic else detail_protection.reviewed_mask(src, alpha),
+        None if automatic else detail_protection.previous_result_mask(source, opaque.shape),
     ):
         if weight is not None:
             protected |= weight > 0
@@ -131,7 +138,7 @@ def locate_job(number, action, box, selection, address, grid, padding, ids, prot
     loc = (x - u, y - v, r - u, b - v)
     sl = slices(crop)
     target = np.zeros(ids[sl].shape, bool)
-    if action in form_color.MODES:
+    if action in (*form_color.MODES, *local_colour.ACTIONS):
         target[slices(loc)] = selection.mask()
     elif action == "contour":
         target[slices(loc)] = selection.mask()
@@ -203,6 +210,7 @@ def run(
     form_analysis=False,
     form_guide=None,
     auto_form=False,
+    auto_paint=False,
     shadow_style=None,
 ):
     start = time.perf_counter()
@@ -211,6 +219,12 @@ def run(
         raise ValueError("Use padding in (0.20, 2] and strength in [0, 1]")
     if study_only and fixes:
         raise ValueError("Study only cannot be combined with a repair request")
+    if auto_paint:
+        if part_guide or form_guide or auto_form or eye_boxes or protect or references or fixes:
+            raise ValueError(
+                "--auto-paint takes the untouched source alone. Remove guides, references and boxes."
+            )
+        auto_form = auto_eyes = True
     form_analysis = form_analysis or form_guide is not None or auto_form
     if auto_form and form_guide is not None:
         raise ValueError("Choose --form-guide or --auto-form")
@@ -221,8 +235,15 @@ def run(
     shadow_style = shadow_style or "hybrid"
     if shadow_style not in form_color.STYLES:
         raise ValueError("Unknown shadow style")
-    pose_path = form_pose.model_path(models) if form_analysis else None
-    model_files = {k: studio_models.verified(models, k) for k in studio_models.MODELS}
+    if auto_paint:
+        model_files = {k: illustration_models.verified(models, k) for k in illustration_models.MODELS}
+        model_files["depth"] = studio_models.verified(models, "depth")
+        pose_path = model_files["anime_pose"]
+        used_models = {"depth": studio_models.MODELS["depth"], **illustration_models.MODELS}
+    else:
+        pose_path = form_pose.model_path(models) if form_analysis else None
+        model_files = {k: studio_models.verified(models, k) for k in studio_models.MODELS}
+        used_models = studio_models.MODELS
     eye_files = eye_locator.verified_files(models) if auto_eyes else {}
     studies = read_studies(references)
     src, alpha = load_source(source)
@@ -264,7 +285,20 @@ def run(
     Image.fromarray(np.uint16(np.rint(depth * 65535))).save(layers / "layer_depth.png")
     light, certainty = light_direction(stack, geometry.gmap)
 
-    labels, confidence = studio_models.parts(model_files["parts"], preview, visible)
+    pose = None
+    fringe = None
+    if auto_paint:
+        labels, confidence, semantic, votes, pose, parsing = figure_parts.parse(
+            preview, visible, stack.lines[..., 3], depth, model_files, grid
+        )
+        fringe = pigment_edge.find(src, labels, stack.lines[..., 3], opaque)
+        parsing["edge_refinement_pixels"] = int(fringe.sum())
+        Image.fromarray(fringe).save(directory / "edge_fringe.png")
+        Image.fromarray(semantic).save(directory / "semantic.png")
+        Image.fromarray(votes).save(directory / "votes.png")
+        write_json(directory / "surfaces.json", parsing)
+    else:
+        labels, confidence = studio_models.parts(model_files["parts"], preview, visible)
     reviewed = np.zeros_like(visible)
     locked = np.zeros_like(visible)
     if part_guide is not None:
@@ -304,7 +338,7 @@ def run(
         eye_locator.draw_evidence(preview, studies_of_eyes).save(directory / "eye_locations.png")
     locked |= eye_guard
     protected, edge_protected = protection_masks(
-        source, src, alpha, geometry, depth, labels, opaque, visible, explicit, locked
+        source, src, alpha, geometry, depth, labels, opaque, visible, explicit, locked, automatic=auto_paint
     )
 
     jobs, detection = (
@@ -313,7 +347,7 @@ def run(
     form_info = None
     if form_analysis:
         support = visible if alpha is None else alpha >= 128
-        plans, lock_ids, swatches, form_info, advisory = form_study.study(
+        plans, lock_ids, swatches, form_info, advisory, tracks, surface = form_study.study(
             directory,
             paint_plan,
             digest,
@@ -329,7 +363,46 @@ def run(
             protected,
             auto_form,
             reviewed,
+            illustration_pose=pose,
+            fringe=fringe,
+            illumination=light if certainty >= 0.20 else (0, -1),
         )
+        if auto_paint:
+            original_ink = stack.lines[..., 3].copy()
+            # A pastel-to-red sliver can fool the generic gem classifier.
+            # Only the geometric ramp test may redeem a gem-labelled pixel,
+            # and never inside a face, eye, external guard or opaque ink.
+            gem = np.isin(geometry.gmap, [i for i, kind in geometry.materials.items() if kind == "gem"])
+            eligible = (
+                gem
+                & (semantic == 3)
+                & (votes >= 3)
+                & ~locked
+                & ~geometry.eyes
+                & (labels == PART_NAMES.index("hair"))
+            )
+            colour_jobs, colour_allowed, colour_info = local_colour.plan(
+                src,
+                ids,
+                parts,
+                depth,
+                original_ink,
+                grid,
+                lock_ids,
+                tracks,
+                protected,
+                edge_protected,
+                opaque,
+                votes,
+                fringe,
+                surface,
+                eligible,
+            )
+            form_guard = protected.copy()
+            Image.fromarray(form_guard).save(directory / "form" / "light_protected.png")
+            Image.fromarray(~colour_allowed).save(directory / "colour_protected.png")
+            if not study_only:
+                jobs.extend(colour_jobs)
         if study_only:
             form_info["applied_plan"] = "analysis"
         else:
@@ -366,9 +439,23 @@ def run(
             radius,
         )
         try:
-            if action in form_color.MODES:
+            if action in local_colour.ACTIONS:
+                patch.allowed = colour_allowed[sl] & ~changed[sl]
+                if action == "gradient":
+                    svg, brush, opacity, info = hair_gradient.paint(
+                        patch, selection, crop[:2], rec["local_box"]
+                    )
+                else:
+                    patch.allowed &= ~edge_protected[sl]
+                    svg, brush, opacity, info = local_colour.paint(patch, selection, rec["local_box"])
+                rec["colour_id"] = f"C{number:02d}"
+                # Only the approved colour pixels have this narrower guard.
+                protected[sl][target & patch.allowed] = False
+            elif action in form_color.MODES:
                 # Provisional side-locks can reject cloth changes but never authorize colour.
                 patch.allowed &= ~advisory[sl]
+                if auto_paint:
+                    patch.allowed &= ~form_guard[sl]
                 rec.update(stroke_id=selection.spec["id"], pin=selection.spec["pin"])
                 svg, brush, opacity, info = form_color.paint(
                     patch, selection, np.array(crop[:2]), part_names, lock_ids[sl], swatches, shadow_style
@@ -404,6 +491,11 @@ def run(
         Image.fromarray(final[slices(rec["crop"])]).save(directory / rec["folder"] / "after.png")
     if np.any(changed & protected) or not np.array_equal(result[~changed], original[~changed]):
         raise RuntimeError("Local writeback escaped its mask")
+    if auto_paint:
+        colour_pixels = local_colour.finish(
+            directory, colour_info, ids, parts, src, final, original_ink, (votes >= 2) & opaque, records
+        )
+        write_json(directory / "colours.json", colour_info)
     if form_analysis:
         form_study.finish(directory, records, preview, original, final, form_info)
     stack.write(directory, alpha, src)
@@ -419,7 +511,7 @@ def run(
         "depth": "relative inverse depth; brighter is closer",
         "models": {
             k: {"repo": v[0], "revision": v[1], "sha256": v[2]}
-            for k, v in (studio_models.MODELS | (eye_locator.EYE_MODELS if auto_eyes else {})).items()
+            for k, v in (used_models | (eye_locator.EYE_MODELS if auto_eyes else {})).items()
         },
         "params": {
             "study_only": study_only,
@@ -438,6 +530,11 @@ def run(
         "changed_pixels": int(changed.sum()),
         "seconds": round(time.perf_counter() - start, 2),
     }
+    if auto_paint:
+        report["checkpoint"] = "studio-svg-4"
+        report["params"]["auto_paint"] = True
+        report["parsing"] = parsing
+        report["colour_pixels"] = colour_pixels
     if form_info:
         report["form"] = form_info
         report["params"]["shadow_style"] = shadow_style

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -45,8 +46,15 @@ def verify_layers(path, original, expected):
 
         actual = image(groups[0][-1].get("src"))
         np.testing.assert_array_equal(actual, original)
-        for layer in reversed(groups[0][:-1]):
-            assert layer.get("composite-op") == "svg:src-atop"
+        edits = []
+        for group in groups[0][:-1]:
+            assert group.get("composite-op") == "svg:src-atop"
+            if group.tag == "stack":
+                assert all(node.get("composite-op") == "svg:src-over" for node in group)
+                edits.extend(group)
+            else:
+                edits.append(group)
+        for layer in reversed(edits):
             stroke = image(layer.get("src"))
             assert np.isin(stroke[..., 3], [0, 255]).all()
             use = stroke[..., 3] > 0
@@ -76,7 +84,7 @@ def verify_form(folder, report, ids, changed):
             blockers.add(r["id"])
         x, y = np.array(r["axis"]).T
         assert (locks[y, x] == r["id"]).all()
-    modes = ("turn", "contact", "bounce")
+    modes = ("turn", "contact", "bounce") + (("highlight",) if "highlight" in summary["paint_pixels"] else ())
     expected = np.zeros_like(wash)
     for rec in report["patches"]:
         if rec["status"] != "applied" or rec["action"] not in modes:
@@ -92,6 +100,70 @@ def verify_form(folder, report, ids, changed):
         expected[sl][use] = modes.index(rec["action"]) + 1
     np.testing.assert_array_equal(expected, wash)
     assert {k: int(np.sum(wash == i)) for i, k in enumerate(modes, 1)} == summary["paint_pixels"]
+
+
+def verify_automatic(folder, report, ids, changed, parts):
+    params = report["params"]
+    assert params["auto_eyes"] and not params["references"]
+    assert not any(params[k] for k in ("part_guide_sha256", "form_guide_sha256", "protection_sha256"))
+    assert not any(p["reviewed_pixels"] for p in parts["parts"])
+    assert not (folder / "form" / "plan.json").exists()
+    if params["study_only"]:
+        assert not changed.any() and not report["patches"]
+    names = {p["id"]: p["part"] for p in parts["parts"]}
+    kinds = ("spill", "spot", "skin", "transition", "gradient")
+    codes = png(folder / "colour_id.png")
+    lights = png(folder / "form/wash_id.png")
+    locked = png(folder / "colour_protected.png")
+    order = json.loads((folder / "form/order.json").read_text(encoding="utf-8"))
+    links = {tuple(e["tracks"]): e["order"] for e in order}
+    locks = png(folder / "form/lock_id.png")
+    blocked = png(folder / "form/dividers.png") | png(folder / "form/crossings.png")
+    assert locked.shape == changed.shape == codes.shape and not np.any((codes > 0) & locked)
+    assert not np.any((lights > 0) & png(folder / "form/light_protected.png"))
+    assert not np.any(((lights > 0) | (codes > 0)) & blocked)
+    assert not np.any((lights > 0) & (codes > 0))
+    colour = json.loads((folder / "colours.json").read_text(encoding="utf-8"))
+
+    def palette_keys(rows):
+        return [(r["part_id"], r["material"], r["samples"]) for r in rows]
+
+    assert palette_keys(colour["palette_after"]) == palette_keys(colour["palette_before"])
+    expected = np.zeros_like(codes)
+    edits = np.zeros_like(changed)
+    for rec in report["patches"]:
+        if rec["status"] != "applied":
+            continue
+        sl = slices(rec["crop"])
+        mask = png(folder / rec["folder"] / "opacity.png") > 0
+        assert not edits[sl][mask].any()
+        edits[sl] |= mask
+        if rec["action"] not in kinds:
+            continue
+        part = rec["part_id"]
+        assert np.all(ids[sl][mask] == part) and names[part] == rec["material"]
+        if rec["action"] == "skin":
+            assert names[part] in ("arm", "leg")
+        if rec["action"] == "gradient":
+            assert rec["flow_links"]
+            assert np.isin(locks[sl][mask], [0, *rec["surface_tracks"]]).all()
+            walk = np.isin(locks[sl], rec["surface_tracks"]) & (ids[sl] == part) & ~blocked[sl]
+            gap = (locks[sl] == 0) & (ids[sl] == part) & ~blocked[sl]
+            for _ in range(rec["max_gap_steps"]):
+                walk |= (cv2.dilate(np.uint8(walk), np.ones((3, 3), np.uint8)) > 0) & gap
+            assert walk[mask].all()
+            assert all(links[tuple(pair)] == "continuous" for pair in rec["flow_links"])
+            assert set(rec["surface_tracks"]) == {k for pair in rec["flow_links"] for k in pair}
+        elif names[part] == "hair":
+            assert rec["donors"]
+            assert np.all(locks[sl][mask] == rec["lock"])
+            for r in rec["donors"]:
+                x, y = r["xy"]
+                assert ids[y, x] == part and locks[y, x] == rec["lock"] and not locked[y, x]
+        expected[sl][mask] = kinds.index(rec["action"]) + 1
+    np.testing.assert_array_equal(changed, edits)
+    np.testing.assert_array_equal(codes, expected)
+    assert report["colour_pixels"] == {k: int((codes == i).sum()) for i, k in enumerate(kinds, 1)}
 
 
 def verify(source, folder):
@@ -118,6 +190,8 @@ def verify(source, folder):
         assert ids[y, x] == rec["id"] and grid.locate(x, y) == rec["grid"]
     if "form" in report:
         verify_form(folder, report, ids, changed)
+    if report["params"].get("auto_paint"):
+        verify_automatic(folder, report, ids, changed, parts)
     depth = png(folder / "original_layers/layer_depth.png")
     assert depth.dtype == np.uint16 and depth.shape == changed.shape
     if report.get("eye_windows", 0):

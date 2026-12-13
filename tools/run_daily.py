@@ -43,6 +43,7 @@ def run_args(args):
         "form_analysis": args.form_study,
         "form_guide": args.form_guide,
         "auto_form": args.auto_form,
+        "auto_paint": args.auto_paint,
         "shadow_style": args.shadow_style,
     }
     options = {k: v for k, v in options.items() if v is not None}
@@ -76,6 +77,12 @@ def arguments(parser):
     )
     plan.add_argument(
         "--auto-form", action="store_true", default=None, help="try conservative automatic form strokes"
+    )
+    plan.add_argument(
+        "--auto-paint",
+        action="store_true",
+        default=None,
+        help="use only source pixels to infer parts and arms, local colour, shadows and highlights",
     )
     group.add_argument(
         "--shadow-style", choices=("hybrid", "cel", "wash"), help="shape of the form wash, hybrid by default"

@@ -7,8 +7,10 @@ import json
 import fold_study
 import form_color
 import form_pose
+import hair_surface
 import lock_flow
 import numpy as np
+import pigment_edge
 from PIL import Image, ImageDraw
 from shadow_color import swatches
 
@@ -130,10 +132,13 @@ def study(
     blocked,
     automatic,
     reviewed,
+    illustration_pose=None,
+    fringe=None,
+    illumination=(0, -1),
 ):
     folder = directory / "form"
     folder.mkdir()
-    pose = form_pose.body(plate, pose_path, support, grid, ids, names)
+    pose = illustration_pose or form_pose.body(plate, pose_path, support, grid, ids, names)
     pins = fold_study.anchors(pose["joints"], guide)
     for pin in pins.values():
         joint = pose["joints"].get(pin.get("joint"))
@@ -142,12 +147,53 @@ def study(
             pin["projected_distance_px"] = round(
                 float(np.linalg.norm(np.subtract(joint["xy"], pin["at"]))), 1
             )
-    working, kinds, inferred = lock_flow.advisory_parts(support, pose, ids, names, depth, reviewed)
+    if illustration_pose is None:
+        working, kinds, inferred = lock_flow.advisory_parts(support, pose, ids, names, depth, reviewed)
+        support_mask = reviewed
+    else:
+        working, kinds, inferred = ids, names, np.zeros_like(reviewed)
+        support_mask = np.isin(ids, [k for k, v in names.items() if v == "sleeve"])
     Image.fromarray(inferred).save(folder / "possible_hair.png")
-    folds = fold_study.folds(rgb, working, kinds, depth, ink, pins, grid, reviewed)
-    locks, records = lock_flow.trace_locks(rgb, working, kinds, grid)
+    folds = fold_study.folds(rgb, working, kinds, depth, ink, pins, grid, support_mask)
+    if illustration_pose:
+        from paint_automation import cloth_supports
+
+        cloth_supports(folds, pins, ids, pose, grid)
+    locks, records = lock_flow.trace_locks(rgb, working, kinds, grid, profiles=illustration_pose is not None)
+    surface = None
+    if illustration_pose:
+        if fringe is not None:
+            pigment_edge.bind(fringe, locks, records, working, rgb, ink)
+        lock_flow.complete_sections(locks, records, working, ink, depth)
+        weave = lock_flow.crossing_guard(rgb, locks, records)
+        surface = hair_surface.boundaries(locks, records, depth, ink, grid)
+        relations, dividers = surface
+        save(folder / "order.json", relations)
+        Image.fromarray(dividers).save(folder / "dividers.png")
+        hair_surface.preview(plate, locks, relations).save(folder / "order.png")
+        blocked |= weave | dividers
+        Image.fromarray(weave).save(folder / "crossings.png")
     palette = swatches(rgb, ids, names, depth, ink, blocked)
     proposal = _propose(folds, records, pins, grid, digest, rgb, locks)
+    if illustration_pose:
+        from paint_automation import suggest
+
+        proposal = suggest(
+            proposal,
+            folds,
+            records,
+            pins,
+            grid,
+            rgb,
+            ids,
+            names,
+            locks,
+            depth,
+            ink,
+            blocked,
+            pose,
+            illumination,
+        )
     save(folder / "pose.json", pose)
     save(folder / "folds.json", {"anchors": pins, "edges": folds})
     save(folder / "locks.json", records)
@@ -165,7 +211,7 @@ def study(
         fold_study.attach(pins, ids, names)
     tasks = form_color.jobs(guide, pins, grid)
     report = {
-        "pose_model": form_pose.MODEL_SHA256,
+        "pose_model": pose["sha256"],
         "body_views": pose["view_count"],
         "usable_joints": sum(t["status"] == "projected" for t in pose["joints"].values()),
         "fold_edges": len(folds),
@@ -177,7 +223,9 @@ def study(
         "automatic_proposals": len(proposal["strokes"]),
         "applied_plan": "automatic" if automatic else "guided" if tasks else "analysis",
     }
-    return tasks, locks, palette, report, inferred
+    if illustration_pose:
+        report["crossing_tracks"] = [r["id"] for r in records if r.get("interlaced")]
+    return tasks, locks, palette, report, inferred, records, surface
 
 
 def finish(directory, records, plate, before, after, summary):
@@ -186,7 +234,7 @@ def finish(directory, records, plate, before, after, summary):
     draw_on = plate.copy()
     d = ImageDraw.Draw(draw_on, "RGBA")
     changed = np.zeros(before.shape[:2], np.uint8)
-    colors = ("#7650b6", "#106d86", "#a72d5e")
+    colors = ("#7650b6", "#106d86", "#a72d5e", "#be5d16")
     for rec in records:
         if rec["action"] not in form_color.MODES or rec["status"] != "applied":
             continue
@@ -208,4 +256,9 @@ def finish(directory, records, plate, before, after, summary):
         rec["max_channel_change"] = int(np.abs(dif).max())
     Image.fromarray(changed).save(folder / "wash_id.png")
     draw_on.save(folder / "brushes.png")
-    summary["paint_pixels"] = {mode: int((changed == i).sum()) for i, mode in enumerate(form_color.MODES, 1)}
+    modes = (
+        form_color.MODES
+        if summary["pose_model"] != form_pose.MODEL_SHA256 or (changed == 4).any()
+        else form_color.MODES[:3]
+    )
+    summary["paint_pixels"] = {mode: int((changed == i).sum()) for i, mode in enumerate(modes, 1)}

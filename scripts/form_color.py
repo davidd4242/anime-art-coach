@@ -21,7 +21,7 @@ from scipy.ndimage import gaussian_filter1d
 from shadow_color import remove_islands, screening
 from svg_repair import Skip, color, document, point, render
 
-MODES = ("turn", "contact", "bounce")
+MODES = ("turn", "contact", "bounce", "highlight")
 STYLES = ("hybrid", "cel", "wash")
 HAIR = ("hair", "braid", "bangs")
 
@@ -84,6 +84,14 @@ def read_guide(path, digest, size):
             or any(a == b for a, b in itertools.pairwise(pts))
         ):
             raise ValueError("Expected a path of 2..64 distinct consecutive in-canvas points")
+        if "width_ratio" in s and (
+            not isinstance(s["width_ratio"], list)
+            or len(s["width_ratio"]) != len(pts)
+            or any(not number(v) or not 0.35 <= v <= 1.25 for v in s["width_ratio"])
+        ):
+            raise ValueError("Invalid local width profile")
+        if "lock" in s and (type(s["lock"]) is not int or not 0 < s["lock"] <= 65535):
+            raise ValueError("Invalid lock ID")
         if (
             not isinstance(s.get("pin"), str)
             or s.get("pin") not in pins
@@ -152,9 +160,11 @@ def _sample(image, xy):
     return image[y, x]
 
 
-def _align(line, lab, region, width):
+def _align(line, lab, region, width, bank=0):
     """Dynamic programming across short normals, with a displacement and curvature cost."""
     radius = max(2, min(24, round(0.5 * width)))
+    if bank:
+        radius = max(3, min(44, round(0.90 * width)))
     offsets = np.arange(-radius, radius + 1)
     n = _normals(line)
     grid = line[:, None, :] + n[:, None, :] * offsets[None, :, None]
@@ -163,6 +173,9 @@ def _align(line, lab, region, width):
     difference = _sample(blur, grid + step) - _sample(blur, grid - step)
     edge = np.sqrt(difference[..., 0] ** 2 + 0.24 * np.sum(difference[..., 1:] ** 2, axis=2))
     evidence = np.minimum(edge / 7.0, 1.0) - 0.42 * (offsets / radius) ** 2
+    if bank:
+        drop = np.clip(-difference[..., 0] * bank / 5.5, -0.7, 1.0)
+        evidence = drop - 0.24 * (offsets / radius) ** 2
     evidence[~_sample(region, grid)] -= 2.0
     prev = evidence[0].copy()
     penalties = 0.09 * (offsets[:, None] - offsets[None, :]) ** 2 / max(1.0, radius * 0.22)
@@ -265,9 +278,13 @@ def _pigment(lab, line, normal, width, surface, mode, hair, profiles, part_id):
         noisy = np.mean(profile["dispersion_ab"])
         chromatic_weight = float(np.clip(0.72 - 0.11 * noisy, 0.16, 0.65))
     target = base.copy()
-    if mode == "bounce":
-        target[:, 0] += 11
-        target[:, 1:] -= chroma * 0.32
+    if mode in ("bounce", "highlight"):
+        if mode == "highlight":
+            target[:, 0] += 16
+            target[:, 1:] *= 0.73
+        else:
+            target[:, 0] += 11
+            target[:, 1:] -= chroma * 0.32
     else:
         drop = 15 if mode == "contact" else (10 if hair else 12)
         target[:, 0] -= drop
@@ -317,7 +334,15 @@ def paint(patch, stroke, origin, part_names, locks, profiles, style="hybrid"):
     allowed = patch.allowed & (patch.ink < 0.08)
     hair = spec["part"] in HAIR
     region = np.isin(patch.parts, [i for i, n in part_names.items() if n == spec["part"]])
-    line, edge, displacement = _align(line, lab, region, width)
+    automated = "edges" in spec or "lock" in spec
+    align_side = spec["side"] if "edges" in spec and spec["mode"] == "turn" else 0
+    initial = line
+    line, edge, _ = _align(line, lab, region, width, align_side)
+    if spec["mode"] == "highlight" or "lock" in spec:
+        # The detected ridge follows a lock profile. Do not shift it to a competing stripe.
+        line = initial
+    if automated:
+        line = gaussian_filter1d(line, 1.15 if not hair else 1.9, axis=0, mode="nearest")
     normal = _normals(line) * spec["side"]
     part_id, z = _support(patch, line, normal, spec, part_names)
     surface = allowed & (patch.parts == part_id)
@@ -361,6 +386,10 @@ def paint(patch, stroke, origin, part_names, locks, profiles, style="hybrid"):
         matches = [int(i) for i in np.unique(hits) if np.sum(hits == i) >= 0.08 * len(probes)]
         if not matches:
             raise Skip("fragmented locks")
+        if "lock" in spec:
+            if spec["lock"] not in matches:
+                raise Skip("fitted path left its detected lock")
+            matches = [spec["lock"]]
         surface &= np.isin(locks, matches)
         evidence = {"kind": "hair", "support": spec["pin"], "agreement": round(alignment, 3)}
     surface = screening(lab, surface, line, normal, width, _sample)
@@ -369,15 +398,18 @@ def paint(patch, stroke, origin, part_names, locks, profiles, style="hybrid"):
     # shoulder feathers smoothly and both ends taper to a point.
     taper = np.sin(np.pi * t).clip(0) ** (0.75 if hair else 0.56)
     taper *= 1.06 - 0.22 * t
-    if mode == "bounce":
+    if mode in ("bounce", "highlight"):
         taper = taper**1.35
+    if "width_ratio" in spec:
+        arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(control, axis=0), axis=1))]
+        taper *= np.interp(t, arc / arc[-1], spec["width_ratio"])
     # Hold registration and palette constant. Only the edge envelope changes.
     # Cel shapes separate planes; broader washes fade across the shadow bank.
     span = {"cel": 0.72, "wash": 1.17, "hybrid": 1.0}[style]
     extent = span * width * taper
     inner = line + 0.5
     outer = inner + normal * extent[:, None]
-    if mode == "bounce":
+    if mode in ("bounce", "highlight"):
         inner -= normal * extent[:, None] * 0.5
         outer -= normal * extent[:, None] * 0.5
     keys = np.unique(np.rint(np.linspace(0, len(line) - 1, min(42, len(line)))).astype(int))
@@ -386,13 +418,17 @@ def paint(patch, stroke, origin, part_names, locks, profiles, style="hybrid"):
     positions, d = _field(surface.shape, line, normal)
     u = positions / (len(line) - 1)
     band = np.interp(positions, np.arange(len(line)), extent)
-    if mode == "bounce":
+    if mode in ("bounce", "highlight"):
         d += 0.5 * band
     fraction = np.clip(d / np.maximum(band, 1), 0, 1)
     softness = 0.052 if mode == "contact" else (0.1 if hair else 0.14)
+    if mode == "contact" and automated:
+        # Crisp paired edges support a steeper contact. A soft existing
+        # penumbra should not gain a new hard seam.
+        softness = float(np.clip(0.17 - 0.008 * edge, 0.045, 0.14))
     rise = np.clip((d + 0.35) / np.maximum(1, band * softness), 0, 1)
     fall = (1 - fraction**1.42) ** 2
-    if mode == "bounce":
+    if mode in ("bounce", "highlight"):
         fall = np.sin(np.pi * fraction) ** 1.25
     if style == "cel":
         rise = np.clip((d + 0.15) / 1.2, 0, 1)
@@ -401,7 +437,7 @@ def paint(patch, stroke, origin, part_names, locks, profiles, style="hybrid"):
     elif style == "wash":
         rise = np.clip((d + 0.15) / np.maximum(2, band * 0.22), 0, 1)
         fall = (1 - fraction**1.2) ** 2.6
-        if mode == "bounce":
+        if mode in ("bounce", "highlight"):
             fall = np.sin(np.pi * fraction) ** 1.8
         weight = rise * fall * np.sin(np.pi * u).clip(0) ** 0.56 * 0.82
     else:
@@ -414,11 +450,21 @@ def paint(patch, stroke, origin, part_names, locks, profiles, style="hybrid"):
     brush = vector[..., :3]
     rgb_delta = (brush - patch.rgb) * 255
     change = np.sum(rgb_delta * [0.299, 0.587, 0.114], axis=2)
-    wanted = change if mode == "bounce" else -change
+    wanted = change if mode in ("bounce", "highlight") else -change
     cap = 20 if mode == "contact" else 15
     weight *= np.minimum(1, cap / np.maximum(wanted, 1))
     weight *= (wanted > 1.5) & (wanted < 66) & (np.max(abs(rgb_delta), axis=2) < 86)
     weight *= vector[..., 3] * spec["amount"]
+    if automated and mode == "turn":
+        # A fitted path can drift by a few pixels where the line bends.
+        # Fade out any sample that still has the lit bank's value.
+        offsets = normal * max(2, width * 0.37)
+        dark = _sample(lab, line + offsets)[:, 0]
+        lit = _sample(lab, line - offsets)[:, 0]
+        lit_y = np.interp(positions, np.arange(len(line)), lit)
+        step = np.interp(positions, np.arange(len(line)), lit - dark)
+        valid = np.clip((lit_y - lab[..., 0] - 0.07 * step) / np.maximum(1.0, 0.6 * step), 0, 1)
+        weight *= np.where(step > 1.45, valid, np.clip(0.64 + 0.13 * step, 0.08, 1.0))
     weight *= safe & patch.target
     weight = remove_islands(weight, width)
     if np.sum(weight > 0.035) < 8:
@@ -435,7 +481,7 @@ def paint(patch, stroke, origin, part_names, locks, profiles, style="hybrid"):
             "lock_ids": matches,
             "alignment": evidence,
             "edge_L": round(edge, 3),
-            "max_shift_px": round(displacement, 2),
+            "max_shift_px": round(float(np.max(np.linalg.norm(line - initial, axis=1))), 2),
             "pigment_delta_lab": delta,
             "bank_delta_chroma": round(pigment_step, 3),
             "colour_family": family,

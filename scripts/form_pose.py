@@ -84,7 +84,7 @@ def _votes(rgb, box, model):
     return np.stack(results)
 
 
-def consensus(votes, box, grid, ids, names):
+def consensus(votes, box, grid, ids, names, *, illustrated=False):
     """Keep detector disagreement. A projection hidden by a sleeve cannot authorize paint."""
     scale = max(box[2:])
     points = {}
@@ -97,7 +97,8 @@ def consensus(votes, box, grid, ids, names):
         inside = 0 <= x < grid.width and 0 <= y < grid.height
         part = names.get(int(ids[y, x]), "unassigned") if inside else "outside"
         state = "projected"
-        if not inside or spread > 0.055 * scale or score < 0.41:
+        spread_limit, floor = (0.032, 0.57) if illustrated else (0.055, 0.41)
+        if not inside or spread > spread_limit * scale or score < floor:
             state = "uncertain"
         elif (
             name.endswith("wrist")
@@ -117,7 +118,7 @@ def consensus(votes, box, grid, ids, names):
     return points
 
 
-def body(plate, model, support, grid, ids, names):
+def body(plate, model, support, grid, ids, names, *, illustrated=False):
     import onnxruntime as ort
 
     box = cv2.boundingRect(np.uint8(support))
@@ -129,6 +130,10 @@ def body(plate, model, support, grid, ids, names):
         "joints": {},
         "view_count": 0,
     }
+    if illustrated:
+        from illustration_models import MODELS
+
+        result.update(model="Anime RTMPose-X v1", sha256=MODELS["anime_pose"][2])
     if min(box[2:]) < 48:
         result["reason"] = "insufficient subject area"
         return result
@@ -136,7 +141,12 @@ def body(plate, model, support, grid, ids, names):
     opt.intra_op_num_threads = 4
     session = ort.InferenceSession(str(model), opt, providers=["CPUExecutionProvider"])
     votes = _votes(np.asarray(plate.convert("RGB")), box, session)
-    result.update(joints=consensus(votes, box, grid, ids, names), view_count=len(votes))
+    result.update(
+        joints=consensus(votes, box, grid, ids, names, illustrated=illustrated), view_count=len(votes)
+    )
+    if illustrated:
+        result["views_xy"] = np.round(votes[..., :2], 1).tolist()
+        result["joint_order"] = list(JOINTS)
     return result
 
 
@@ -149,9 +159,15 @@ def pose_preview(plate, report):
     font = ImageFont.load_default(size=max(11, min(26, pen * 5)))
     points = [report["joints"][k] for k in JOINTS]
     for i, j in BONES:
-        if any(points[q]["status"] != "projected" for q in (i, j)):
+        if any(points[q]["status"] not in ("projected", "inferred") for q in (i, j)):
             continue
         line = [tuple(points[q]["xy"]) for q in (i, j)]
+        if any(points[q]["status"] == "inferred" for q in (i, j)):
+            for t in np.arange(0.0, 1.0, 0.11):
+                dash = [tuple(line[0] + np.subtract(line[1], line[0]) * u) for u in (t, min(1, t + 0.063))]
+                d.line(dash, fill="#ffffff", width=pen + 3)
+                d.line(dash, fill="#a5481f", width=pen)
+            continue
         d.line(line, fill="#ffffff", width=pen + 3)
         d.line(line, fill="#006e76", width=pen)
     for name, pt in zip(JOINTS, points):
@@ -160,7 +176,7 @@ def pose_preview(plate, report):
         x, y = pt["xy"]
         color = "#006e76" if pt["status"] == "projected" else "#986019"
         d.ellipse((x - 2 * pen, y - 2 * pen, x + 2 * pen, y + 2 * pen), fill=color, outline="white", width=2)
-        title = name.replace("_", " ") + (" ?" if pt["status"] == "occluded" else "")
+        title = name.replace("_", " ") + (" ?" if pt["status"] != "projected" else "")
         x0 = x - 3 * pen - font.getlength(title) if x < im.width / 2 else x + 3 * pen
         d.text(
             (max(1, min(x0, im.width - font.getlength(title) - 2)), y - font.size * 0.5),
