@@ -20,6 +20,8 @@ Both automatic modes also export `pass-1/paint/`. The older hair classification 
 
 On flat artwork, one material label may span multiple pieces. The reader samples across each island boundary looking for ink or a line darker than both adjacent swatches. A separated fill appears as `outlined_fill` with its own pigment and the same parent part. A sharp value step alone can still be a cast shadow. On large patches of uniform skin a screen coefficient near the base colour needs support from darker skin on both sides.
 
+`eye_skin.png` marks skin connected to the same cheek inside an automatic eye window. The underpainting can continue across the rectangular boundary when local colour and contours agree. Iris estimates and unresolved windows stay excluded. Only the surrounding cheek supplies colour samples. The entire eye window stays protected against corrections.
+
 `preflight.json` lists compact foreign pigments, including those stopped by boundaries. A plane fitted to an unbroken ring of neighbouring pigment can provide a temporary input for pose and hair tracking. The input does not replace the original source, ink, depth, or write permissions. Repeated motifs, encircling decorations, insufficient support or uncertain ownership prevent an automatic repair. A conservative eye window still vetoes edits even if it includes hair.
 
 `decisions.json` explains proposed strokes. `decision.png` uses 1 for repair, 2 for keep and 3 for review. Protected strokes cannot be overwritten. The coloured diagnostic and the SVG show red, green and orange respectively. Check `change_mask.png` in the parent directory for actual changes. Colour ID 12 is a compact off-palette stain on a smooth material.

@@ -35,6 +35,7 @@ class Study:
     light: np.ndarray
     edge: np.ndarray
     palette: list
+    cheek: np.ndarray | None = None
 
 
 def _compact(v, size):
@@ -379,8 +380,53 @@ def _classify(z, m, good, base, kind, scale, roles):
     return strength * m, mark, edge * m
 
 
-def read(lab, ids, parts, opaque, ink, roles, screen=None):
+def eye_margins(allowed, eyes):
+    """Restrict the analysis to confirmed automatic windows, outside the iris."""
+    windows = np.zeros_like(allowed)
+    exclude = np.zeros_like(allowed)
+    for e in eyes:
+        x, y, r, b = e["box"]
+        if e.get("origin") != "automatic" or e.get("kind") == "outline":
+            exclude[y:b, x:r] = True
+            continue
+        if e.get("iris"):
+            cx, cy, rx, ry = e["iris"]
+            yy, xx = np.ogrid[: b - y, : r - x]
+            exclude[y:b, x:r] |= (
+                ((xx + 0.5 - cx) / (rx * 1.08 + 1)) ** 2 + ((yy + 0.5 - cy) / (ry * 1.08 + 1)) ** 2
+            ) <= 1
+        elif not e.get("locator", {}).get("closed_or_narrow"):
+            exclude[y:b, x:r] = True
+            continue
+        windows[y:b, x:r] = True
+    return windows & allowed & ~exclude
+
+
+def _cheek(z, ink, donor, permitted):
+    """Join colour-compatible cheek pixels to their substrate across a crop edge."""
+    reliable = donor & (ink < 0.06)
+    if reliable.sum() < 96 or not permitted.any():
+        return np.zeros_like(donor)
+    samples = z[reliable]
+    lo, mid, hi = np.percentile(samples, [1, 50, 99], axis=0)
+    if np.linalg.norm(mid[1:]) < 2.0:
+        return np.zeros_like(donor)
+    pad = np.clip(0.15 * (hi - lo), 0.55, 2)
+    low = np.maximum(lo - pad, mid - [14, 7, 8])
+    high = np.minimum(hi + pad, mid + [5, 15, 8])
+    compatible = (z >= low).all(axis=2) & (z <= high).all(axis=2)
+    compatible &= (np.hypot(z[..., 1], z[..., 2]) > 1.8) & (ink < 0.09)
+    links = compatible & (reliable | permitted)
+    n, groups = cv2.connectedComponents(np.uint8(links), connectivity=4)
+    support = np.bincount(groups[reliable & links], minlength=n)
+    ok = support >= 16
+    ok[0] = False
+    return permitted & ok[groups]
+
+
+def read(lab, ids, parts, opaque, ink, roles, screen=None, *, face_windows=None):
     region = np.zeros_like(ids, np.uint16)
+    cheek = np.zeros_like(ids, bool)
     shade = np.zeros(ids.shape, np.uint8)
     light = np.zeros_like(shade)
     edge = np.zeros_like(shade)
@@ -420,8 +466,15 @@ def read(lab, ids, parts, opaque, ink, roles, screen=None):
                     flat = np.float32([100.0, 0.0, 0.0])
         rgb0 = np.clip(from_lab(flat.reshape(1, 1, 3))[0, 0], 0.0, 1.0)
         ref = _axis_colour(z, good, min(ids.shape)) if kind == "fabric_gradient" else None
-        s, h, e = _classify(z, m, good, v if ref is None else ref, kind, min(ids.shape), roles[sl])
         name = part["part"]
+        if kind == "skin" and name == "face" and face_windows is not None:
+            # Sample pigment only outside the reserved rectangle. Let the
+            # same skin extend into its margin without making it a donor.
+            allowed = face_windows[sl] & ~opaque[sl] & (ids[sl] == part["id"])
+            connected = _cheek(z, ink[sl], good, allowed)
+            m = m | connected
+            cheek[sl] |= connected
+        s, h, e = _classify(z, m, good, v if ref is None else ref, kind, min(ids.shape), roles[sl])
         if kind == "skin" and screen is not None:
             # Combine the initial layer fit with local contrast. Saturated
             # eyelashes, features and background never enter this sample.
@@ -462,7 +515,7 @@ def read(lab, ids, parts, opaque, ink, roles, screen=None):
                 "mid_lab": v.astype(float).round(3).tolist(),
             }
         )
-    return Study(pigment, region, shade, light, edge, palette)
+    return Study(pigment, region, shade, light, edge, palette, cheek)
 
 
 def _over(ground, target):
@@ -555,6 +608,8 @@ def separate(stack, study, parts):
         painted = colour[sl]
         target = painted.copy()
         reliable = area & (stack.lines[sl][..., 3] < 0.09)
+        if study.cheek is not None:
+            reliable &= ~study.cheek[sl]
         if np.any(edge[area]):
             # Remove just the hue overshoot at the same L*. Neither the
             # shadow contour nor the light/dark value split is blurred.
@@ -672,6 +727,7 @@ def export(folder, stack, study, parts, state, conflicts, roles, preview, origin
         old[changed, 3] = 255
         Image.fromarray(old).save(folder / "original_marks.png")
         del old
+    Image.fromarray(study.cheek).save(folder / "eye_skin.png")
     paths(folder, study, state)
     result = separate(stack, study, parts)
     artist_ink = as_byte(stack.lines)
@@ -695,6 +751,7 @@ def export(folder, stack, study, parts, state, conflicts, roles, preview, origin
     return {
         "pigments": len(study.palette),
         "surface_pixels": int(np.count_nonzero(study.regions)),
+        "protected_face_pixels": int(np.count_nonzero(study.cheek)),
         "shadow_pixels": int((study.shade >= 128).sum()),
         "highlight_pixels": int((study.light >= 128).sum()),
         "light_on_pale_hair": int(((study.light >= 128) & (roles == hm.PALE)).sum()),

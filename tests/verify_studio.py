@@ -254,6 +254,22 @@ def verify_paint(folder, report, original, result, changed, ids):
     used = regions > 0
     np.testing.assert_array_equal(mapping[regions[used]], ids[used])
     assert np.all(original[used, 3] >= 245)
+    if "protected_face_pixels" in summary:
+        cheek = png(d / "eye_skin.png").astype(bool)
+        assert int(cheek.sum()) == summary["protected_face_pixels"]
+        assert not np.any(cheek & (~used | changed))
+        assert not np.any(cheek & ~png(folder / "protected.png").astype(bool))
+        active = np.unique(regions[cheek])
+        assert all(palette[i - 1]["part"] == "face" for i in active)
+        windows = np.zeros_like(cheek)
+        if (folder / "eyes.json").is_file():
+            for eye in json.loads((folder / "eyes.json").read_text(encoding="utf-8"))["eyes"]:
+                box = slices(eye["box"])
+                zones = png(folder / eye["folder"] / "zones.png")
+                assert not np.any(cheek[box] & (zones != 0))
+                if eye["origin"] == "automatic":
+                    windows[box] = True
+        assert not np.any(cheek & ~windows)
     light = png(d / "highlight.png")
     for file, k in [
         ("shadow", "shadow_pixels"),

@@ -465,6 +465,7 @@ def run(
                 original_ink,
                 roles,
                 screen=stack.highlight.max(2),
+                face_windows=paint_planes.eye_margins(opaque & visible & eye_guard, studies_of_eyes),
             )
             colour_jobs, veto, state, decisions = pigment_review.assess(
                 colour_jobs, planes, lab, ids, original_ink, depth, roles, parts

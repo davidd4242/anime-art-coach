@@ -115,6 +115,48 @@ class PlaneTests(unittest.TestCase):
         self.assertEqual(study.regions[55, 52], study.regions[55, 122])
         self.assertFalse(study.regions[:, 66:68].any())
 
+    def test_eye_window_continues_cheek_without_changing_samples_or_iris(self):
+        ids, roles, ink, parts = materials()
+        parts[0]["part"] = "face"
+        rgb = np.full((*ids.shape, 3), [254, 229, 232], np.float32) / 255
+        record = {"origin": "automatic", "box": [40, 42, 125, 92], "iris": [43, 24, 12, 14]}
+        guard = np.zeros_like(ids, bool)
+        guard[42:92, 40:125] = True
+        ink[58:62, 48:110] = 1
+        rgb[62:70, 110:117] = 1
+        window = paint_planes.eye_margins(guard, [record])
+        args = (to_lab(rgb), ids, parts, ~guard, ink, roles)
+        normal = paint_planes.read(*args)
+        fitted = paint_planes.read(*args, face_windows=window)
+        self.assertEqual(fitted.regions[91, 95], fitted.regions[92, 95])
+        self.assertTrue(fitted.cheek[91, 95])
+        self.assertFalse(fitted.cheek[66, 83])
+        self.assertFalse(fitted.cheek[58:62, 48:110].any())
+        self.assertFalse(fitted.cheek[62:70, 110:117].any())
+        self.assertFalse(fitted.cheek[~guard].any())
+        self.assertFalse(fitted.light[guard].any())
+        for key in ("rgb", "sample_count", "mid_lab"):
+            self.assertEqual(normal.palette[0][key], fitted.palette[0][key])
+
+    def test_eye_margin_needs_unbroken_skin_and_reliable_automatic_location(self):
+        guard = np.full((100, 100), True)
+        record = {"box": [25, 25, 75, 75], "origin": "automatic"}
+        self.assertFalse(paint_planes.eye_margins(guard, [record]).any())
+        record["locator"] = {"closed_or_narrow": True}
+        manual = dict(record, origin="manual", box=[25, 25, 75, 35])
+        area = paint_planes.eye_margins(guard, [manual, record])
+        self.assertTrue(area[40, 50])
+        self.assertFalse(area[29, 50])
+        lab = np.full((100, 100, 3), [90, 8, 6], np.float32)
+        ink = np.zeros_like(guard, np.float32)
+        ink[37:71, 28:72] = 1
+        ink[39:69, 30:70] = 0
+        measured = paint_planes._cheek(lab, ink, ~area, area)
+        self.assertFalse(measured[53, 51])
+        self.assertTrue(measured[73, 51])
+        lab[:, :, 1:] = 0
+        self.assertFalse(paint_planes._cheek(lab, ink, ~area, area).any())
+
     def test_shadow_is_not_flat_pigment(self):
         rgb = np.full((160, 180, 3), [255, 238, 225], np.float32) / 255.0
         rgb[82:125] = np.float32([230, 183, 179]) / 255.0
