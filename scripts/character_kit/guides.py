@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .observe import write
+from .observe import read, write
 
 
 def sheet(folder, items, name, columns=4, cell=330, labelled=False):
@@ -157,6 +157,42 @@ def detail_metrics(folder, items):
     write(folder / "parts.json", items)
 
 
+def proportion_direction(levels=None):
+    """Use the whole visual reference for relationships, leaving contours to the artist."""
+    levels = levels or {}
+    anchors = [
+        ("cap", "crown under the hair ornaments"),
+        ("chin", "chin"),
+        ("shoulder", "shoulders"),
+        ("hip", "hip joints"),
+        ("knee", "knees"),
+        ("ankle", "ankles"),
+    ]
+    values = [(label, levels[key]) for key, label in anchors if key in levels]
+    marks = ""
+    if len(values) >= 4 and all(0 < v < 1 for _, v in values) and np.all(np.diff([v for _, v in values]) > 0):
+        marks = (
+            "Read the picture first. Approximate landmarks from the very top of the figure to the soles are "
+            + ", ".join(f"{label} {value:.0%}" for label, value in values)
+            + ". Use them for overall scale only. "
+        )
+    return (
+        "The first full figure is a visual proportion study made by deforming a drawing. "
+        "Use it loosely to see the relative size of the head, the shoulder and waist levels, hip width, "
+        "limb lengths, stance and balance. "
+        + marks
+        + "Keep the same general pose, character design, colour families, "
+        "costume, pattern counts and which side each accessory belongs to. "
+        "Draw the local forms afresh in the style artist's hand. Let the contours move naturally wherever "
+        "the study looks stretched or pinched. Reconstruct the tilted face around its centre line, with "
+        "smooth cheek-to-jaw arcs and a gently rounded chin. Build the thighs from the pelvis through "
+        "the natural outer and inner curves into the knees. Let each kneecap track toward its own foot. "
+        "Resolve weight through the ankles, insteps, forefeet and soles in perspective. Give hands, hair "
+        "groups and hanging fabric natural volume. "
+        "Use the other drawing references for how to construct and render these forms."
+    )
+
+
 def prepare_prompt(path, mode, character, style, notes):
     refs = (
         ["character/source-fit-light.png", "character/face-guide.png"] if style else ["character/plate.png"]
@@ -169,20 +205,21 @@ def prepare_prompt(path, mode, character, style, notes):
         refs.append("character/identity.png")
     if not (path / "style/portrait.png").exists() and "style/portrait.png" in refs:
         refs.remove("style/portrait.png")
-    text = [
-        "Use the first full figure as the geometry guide and the corresponding character details as the sole identity reference. Preserve composition, left/right ownership and all small accessories."
-    ]
     if mode == "transfer":
-        text.append(
-            "The style plate and its face detail supply stroke, rendering, proportion and lighting conventions only. Never borrow the style subject's identity, garments, anatomy additions or accessories."
-        )
+        geometry = path / "character/geometry.json"
+        levels = read(geometry).get("guide_levels") if geometry.exists() else None
+        text = [
+            proportion_direction(levels),
+            "The character detail crops document identity. Use the style subject only for construction, lighting and brushwork. Leave its costume and accessories out.",
+            "Frame the entire figure, including feet, hair tips and detached companions, with clear breathing room.",
+        ]
     else:
-        text.append(
-            "Keep the character palette, original iris structure, construction, rendering, line quality, and the original distribution of hard and soft shadows."
-        )
-    text.append(
-        "Keep the complete silhouette, all extremities and detached companions with clean margins. Do not reproduce the contact sheet or any labels."
-    )
+        text = [
+            "Use the first full figure as the geometry guide and the corresponding character details as the sole identity reference. Preserve composition, left/right ownership and all small accessories.",
+            "Keep the character palette, original iris structure, construction, rendering, line quality, and the original distribution of hard and soft shadows.",
+            "Keep the complete silhouette, all extremities and detached companions with clean margins.",
+        ]
+    text.append("Do not reproduce the contact sheet or any labels.")
     if notes:
         text.extend([r["description"] + "，" + r["relation"] for r in notes["regions"]])
     request = {

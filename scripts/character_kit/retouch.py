@@ -150,12 +150,30 @@ def rebalance(raw, ids, roles, info, protected, study, reference, strength=1.0):
     front = ids == ID["front_hair"]
     glint = reference["regions"].get("front_hair", {}).get("roles", {}).get("chroma_accent")
     weight = np.zeros_like(L)
+    painted = front & (roles == ROLE["chroma_accent"])
+    method = "none"
     if glint and glint["n"] >= 16 and glint["fraction"] >= 0.001:
-        weight = accents.fringe(raw, front, info, protected, reference.get("fringe_accent"))
+        if painted.any():
+            # The existing colour grouping is stronger evidence than an
+            # adjacent value peak. Never paint a second row into those peaks,
+            # even if the original row was covered by an accessory guard.
+            method = "existing_colour_group"
+            weight = np.float32(painted & ~protected & (raw[:, :, 3] >= 230))
+        else:
+            method = "brightness_group"
+            weight = accents.fringe(raw, front, info, protected, reference.get("fringe_accent"))
         if np.count_nonzero(weight > 0.45) >= 8:
             weight = cv2.GaussianBlur(weight, (0, 0), 0.72 * gain + 0.22)
             weight[~front | protected | (raw[:, :, 3] < 230)] = 0
-            dS += weight * np.clip(glint["S"][1] / 100 - S, 0, 0.29)
+            boost = np.clip(glint["S"][1] / 100 - S, 0, 0.29)
+            if painted.any():
+                weight[~painted] = 0
+                # Different hues can reach the same C* at very different
+                # HSV saturation values. Keep already rich strokes quiet.
+                _, c, _ = channels(raw[:, :, :3])
+                headroom = np.maximum(0, glint["C"][1] - c)
+                boost = np.minimum(boost, S * headroom / np.maximum(c, 1))
+            dS += weight * boost
             dL += weight * np.clip(glint["L"][1] - L, -3.8, 2.4)
     active = ((np.abs(dL) > 0.04) | (np.abs(dS) > 0.001)) & ~protected & (strength > 0)
     dst = raw.copy()
@@ -176,6 +194,7 @@ def rebalance(raw, ids, roles, info, protected, study, reference, strength=1.0):
         {
             "light_planes": data,
             "accent": {
+                "method": method,
                 "before": _levels(raw, peak),
                 "after": _levels(dst, peak),
                 "eligible_pixels": int((weight > 0.01).sum()),

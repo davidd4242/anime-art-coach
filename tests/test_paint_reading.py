@@ -29,6 +29,37 @@ from character_kit.surfaces import ID
 
 
 class ReadingTests(unittest.TestCase):
+    def test_visual_geometry_prompt_keeps_large_scale_and_redraws_local_form(self):
+        from character_kit.guides import proportion_direction
+
+        levels = {"cap": 0.032, "chin": 0.161, "hip": 0.436, "knee": 0.651, "ankle": 0.896}
+        text = proportion_direction(levels)
+        self.assertIn("chin 16%", text)
+        self.assertIn("knees 65%", text)
+        self.assertIn("Draw the local forms afresh", text)
+        self.assertNotIn("pixel aligned", text)
+        self.assertNotIn("%", proportion_direction({**levels, "hip": 0.81}))
+        self.assertNotIn("%", proportion_direction())
+
+    def test_existing_accent_group_cannot_sprout_another_row(self):
+        self.raw[:, :, :3] = [239, 216, 189]
+        self.raw[35:40, 56:65, :3] = 252
+        self.raw[35:40, 78:87, :3] = 252
+        ids = np.full_like(self.hair, ID["front_hair"])
+        roles = np.full_like(ids, ROLE["light"])
+        roles[50:55, 50:59] = roles[50:55, 76:85] = ROLE["chroma_accent"]
+        glint = {"n": 180, "fraction": 0.012, "S": [26, 48, 52], "C": [22, 41, 47], "L": [85, 91, 96]}
+        sample = {"regions": {"front_hair": {"roles": {"chroma_accent": glint}}}}
+        self.guard[50:55, 50:59] = True
+        dst, weights, res = retouch.rebalance(
+            self.raw, ids, roles, self.info, self.guard, {"regions": {}}, sample
+        )
+        applied = np.any(self.raw != dst, axis=2)
+        self.assertTrue(applied.any())
+        self.assertEqual(res["accent"]["method"], "existing_colour_group")
+        self.assertFalse((applied & (roles != ROLE["chroma_accent"])).any())
+        self.assertFalse(weights[self.guard].any())
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

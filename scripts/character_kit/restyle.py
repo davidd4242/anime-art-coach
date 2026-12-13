@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 from skimage.morphology import skeletonize
 
+from .guides import proportion_direction
 from .observe import digest, read, rgba, save, write
 from .package import verify
 from .protection import validate_mode
@@ -130,8 +131,8 @@ def make(package, original, style, output, detail=0.55, tone_strength=0.98, rese
         raise ValueError("The projection and the original source do not agree")
     guide, summary = structure(Image.fromarray(fitted), detail=detail)
     output.mkdir(parents=True, exist_ok=False)
-    # The only chromatic reference must be a fresh projection of the
-    # character. Never transfer the palette of a different person.
+    # Only the character projection supplies the subject's colour families.
+    # The colour reference still supplies local saturation and lighting.
     subject = Image.fromarray(fitted)
     from . import paint_reading, tone
 
@@ -200,7 +201,9 @@ def make(package, original, style, output, detail=0.55, tone_strength=0.98, rese
         "reserved_objects": items,
         "transparent_background": True,
         "style_study_sha256": digest(output / "reference/reading.json"),
-        "brief": brief(target),
+        "geometry_guidance": "visual_proportions_only",
+        "guidance_method": "prompt_only",
+        "brief": brief(target, read(package / "character/geometry.json").get("guide_levels")),
         "reference_surfaces": target["regions"],
         "strokes": target["strokes"],
         "leg_lighting": target["leg_lighting"],
@@ -209,9 +212,10 @@ def make(package, original, style, output, detail=0.55, tone_strength=0.98, rese
     return record
 
 
-def brief(target):
+def brief(target, levels=None):
     text = [
-        "Image 1 governs character identity, hairstyle, hair and garment hues, construction, markings, accessories, layer order and pose. Do not import objects or pigments from the style subject.",
+        proportion_direction(levels),
+        "Keep the character's hairstyle, eye and garment hues and layer order. Do not import objects or pigments from the style subject.",
         "Refer to the other images in full colour for the painting method, local changes of lightness, saturation and contrast, grouping of locks, organization of folds and the weight of the pen. Keep a clear margin around the entire first figure.",
     ]
     for k, key in target["regions"].items():
