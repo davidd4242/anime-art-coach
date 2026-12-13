@@ -82,6 +82,17 @@ def trial(kind="plain", horizontal=False, inter=False):
 
 
 class LockSamplingTests(unittest.TestCase):
+    def test_a_veto_covers_the_fringe_and_stops_at_the_zone(self):
+        fields, zones, _ = trial("repeat")
+        field = fields[0]
+        x, y, r, b = field.box
+        zones[y:b, x - 1] = 20
+        blocked = lp.guard([field], zones)
+        self.assertTrue(blocked[y:b, r].any())
+        self.assertFalse(blocked[y:b, x - 1].any())
+        self.assertFalse(blocked[y:b, r + 1].any())
+        self.assertTrue(blocked[y:b, x:r][field.mask()].all())
+
     def test_opposed_donors_are_disjoint_and_owned(self):
         for direction in [True, False]:
             fields, zones, proof = trial("dot", direction)

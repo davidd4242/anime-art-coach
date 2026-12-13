@@ -527,19 +527,25 @@ def run(
             colour_jobs, veto, state, decisions = pigment_review.assess(
                 colour_jobs, planes, lab, ids, original_ink, depth, roles, parts
             )
+            # Other brushes can have a wider antialias footprint than
+            # the compact mark that triggered the veto.
+            dye_guard = lock_pigment.guard(lock_marks, dye_zones)
+            veto |= dye_guard
+            state[dye_guard & (state == 1)] = 3
             del lab
             colour_allowed &= ~veto
             protected |= veto
             edge_protected |= veto
-            conflicts = hair_material.export(directory / "form", preview, roles, colour_jobs)
+            conflicts = hair_material.export(directory / "form", preview, roles, colour_jobs, veto=dye_guard)
             form_info["observed_glints"] = hair_material.observed_paths(directory / "form", src, roles, grid)
             parsing["line_candidate_pixels"] = int(conflicts.sum())
             parsing["line_reassigned_pixels"] = hair_material.regroup(stack, roles, conflicts)
             destination = directory / "paint"
             destination.mkdir()
             Image.fromarray(dye_zones).save(destination / "dye_zone_id.png")
+            Image.fromarray(dye_guard).save(destination / "dye_guard.png")
             write_json(destination / "dye_samples.json", dye_samples)
-            del dye_zones
+            del dye_zones, dye_guard
             if not colour_only:
                 material_summary = paint_planes.export(
                     destination, stack, planes, parts, state, conflicts, roles, preview

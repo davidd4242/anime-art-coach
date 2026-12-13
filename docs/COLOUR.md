@@ -60,6 +60,7 @@ python tests/verify_studio.py --run examples/momo.png runs/clean/pass-1
 | --- | --- |
 | `form/locks.json`、`form/order.json` | 发束轴、相接关系、遮挡顺序及未决边界。编号仅在本次运行内有效 |
 | `paint/dye_zone_id.png` | 原图坐标中的 16 位连续染发区域，0 表示无可用取色区 |
+| `paint/dye_guard.png` | 交织或待复核的同束候选及其抗锯齿边缘。保护只在所属色面上扩展 1 像素，其他补笔也不能覆盖 |
 | `paint/dye_samples.json` | 按 `sample_id` 记录发束、色面、切向量、两端支持数、拟合坐标 `fit_xy` 和独立核对坐标 `test_xy`。两组坐标互不重叠。亮暗类别由相对明度与沿束的斜率估计 |
 | `paint/preflight.json` | `lock_wash` 行是真正的同束候选。`requires_lock_sampling` 表示全局弱候选必须另行取样，不能将这两行当作两次修复。`protected_boundary` 表示识别后仍被保护 |
 | `report.json` | 实际补笔仍归入 `foreign_pigment`。每笔保留网格、外扩范围、目标、最终权重与 SVG 文件夹 |

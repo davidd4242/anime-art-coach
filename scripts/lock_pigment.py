@@ -365,3 +365,19 @@ def inspect(
                     item.info["repeated"] = True
                     records[item.info["sample_id"] - 1].update(review_only=True, repeated=True)
     return fields, zones, records
+
+
+def guard(fields, zones):
+    """Protect the measured mark and its antialiased rim on the same surface."""
+    blocked = np.zeros_like(zones, bool)
+    for field in fields:
+        if not field.info["review_only"]:
+            continue
+        x, y, r, b = field.box
+        left, top = max(0, x - 1), max(0, y - 1)
+        sl = np.s_[top : b + 1, left : r + 1]
+        core = np.zeros_like(zones[sl], np.uint8)
+        core[y - top : b - top, x - left : r - left] = field.mask()
+        rim = cv2.dilate(core, np.ones((3, 3), np.uint8)) > 0
+        blocked[sl] |= rim & (zones[sl] == field.info["dye_zone"])
+    return blocked

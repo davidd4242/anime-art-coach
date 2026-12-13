@@ -282,7 +282,7 @@ def regroup(stack, roles, remove=None):
     return int(area.sum())
 
 
-def export(folder, plate, roles, jobs):
+def export(folder, plate, roles, jobs, *, veto=None):
     from PIL import Image
 
     isolated = np.zeros(roles.shape, bool)
@@ -290,6 +290,8 @@ def export(folder, plate, roles, jobs):
         if action == "hair_line":
             l, t, r, b = box
             isolated[t:b, l:r] |= record.mask()
+    if veto is not None:
+        isolated &= ~veto
     if np.any(isolated & np.isin(roles, [PALE, GROUP])):
         raise RuntimeError("An isolated line overlaps white pigment or grouped reflections")
     result = roles.copy()
