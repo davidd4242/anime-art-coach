@@ -54,7 +54,7 @@ def _propose(folds, locks, pins, grid, digest, rgb, ids):
         ):
             continue
         anchor = pins[row["support"]]
-        if "towards" not in anchor:
+        if "towards" not in anchor or (anchor["origin"] == "silhouette" and row["axis_angle_deg"] > 32):
             continue
         pin = {**anchor, "reach": anchor.get("reach", 0.16 * max(grid.width, grid.height))}
         if anchor["origin"] == "pose":
@@ -144,7 +144,7 @@ def study(
             )
     working, kinds, inferred = lock_flow.advisory_parts(support, pose, ids, names, depth, reviewed)
     Image.fromarray(inferred).save(folder / "possible_hair.png")
-    folds = fold_study.folds(rgb, working, kinds, depth, ink, pins, grid)
+    folds = fold_study.folds(rgb, working, kinds, depth, ink, pins, grid, reviewed)
     locks, records = lock_flow.trace_locks(rgb, working, kinds, grid)
     palette = swatches(rgb, ids, names, depth, ink, blocked)
     proposal = _propose(folds, records, pins, grid, digest, rgb, locks)

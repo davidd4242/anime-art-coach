@@ -62,8 +62,104 @@ def attach(pins, ids, names):
             pin["part_id"] = int(max(parts, key=lambda k: counts[k]))
 
 
+def _flare(mask):
+    """Estimate the narrow support and open end of a downward flared, contiguous sleeve."""
+    ys, xs = np.nonzero(mask)
+    if len(xs) < max(400, mask.size * 0.001):
+        return None
+    # Use the main axis instead of canvas rows so an angled cuff has true cross sections.
+    xy = np.column_stack((xs, ys)).astype(np.float64)
+    center = xy.mean(axis=0)
+    xy -= center
+    values, axes = np.linalg.eigh(np.cov(xy.T))
+    axis = axes[:, 1]
+    if abs(axis[1]) < 0.68 or values[1] < 1.85 * values[0]:
+        return None
+    if axis[1] < 0:
+        axis = -axis
+    across = np.array([-axis[1], axis[0]])
+    height = np.sum(xy * axis, axis=1)
+    lateral = np.sum(xy * across, axis=1)
+    low, high = np.percentile(height, [0.5, 99.5])
+    step = (high - low) / 20
+    if step < 3:
+        return None
+    # The rounded end caps bias widths down. Exclude the first/last two strips.
+    widths, midpoints = {}, {}
+    rows = np.floor((height - low) / step).astype(int)
+    for i in range(2, 18):
+        strip = lateral[rows == i]
+        if len(strip) < 5 * step:
+            continue
+        a, b = np.percentile(strip, [2, 98])
+        width = b - a
+        if width < 5 or len(strip) < 0.72 * width * step:
+            continue
+        mid = np.rint(center + (low + (i + 0.5) * step) * axis + (a + b) / 2 * across).astype(int)
+        if 0 <= mid[0] < mask.shape[1] and 0 <= mid[1] < mask.shape[0] and mask[mid[1], mid[0]]:
+            widths[i], midpoints[i] = width, mid
+    # Do not project across a gap, decoration, or the junction of two silhouettes.
+    first = 1 + max((i for i in range(2, 18) if i not in widths), default=1)
+    if first > 8:
+        return None
+    neck = min(widths[i] for i in range(first, 10))
+    start = next(i for i in range(first, 10) if widths[i] <= 1.12 * neck)
+    near = np.median([widths[i] for i in range(start, start + 3)])
+    far = np.median([widths[i] for i in range(14, 18)])
+    if far < 1.24 * near or far > (high - low) * 0.92:
+        return None
+    tip = midpoints[16]
+    delta = tip - midpoints[start]
+    span = float(np.linalg.norm(delta))
+    if span < 0.32 * (high - low) or delta[1] < 0.66 * span:
+        return None
+    # A short constriction at a cuff or a bent silhouette can mimic a flare.
+    # Require a sustained increase along a continuous corridor inside the cloth.
+    sequence = np.array([widths[i] for i in range(start, 18)])
+    if np.median(sequence[len(sequence) // 2 :]) < 1.15 * np.median(sequence[: len(sequence) // 2]):
+        return None
+    x, y = np.rint(np.linspace(midpoints[start], tip, 1 + math.ceil(span))).astype(int).T
+    if not np.all(mask[y, x]):
+        return None
+    return {
+        "at": midpoints[start].tolist(),
+        "towards": tip.tolist(),
+        "reach": round(min(1.26 * span, max(mask.shape)), 2),
+        "widths_px": [round(float(near), 1), round(float(far), 1)],
+    }
+
+
+def sleeve_supports(pins, ids, names, reviewed):
+    """Only a reviewed sleeve can provide a local support. An artist pin takes precedence."""
+    occupied = {p.get("part_id") for p in pins.values() if p["origin"] == "guide"}
+    for part, label in names.items():
+        if label != "sleeve" or part in occupied:
+            continue
+        mask = ids == part
+        if np.any(mask & ~reviewed):
+            continue
+        info = _flare(mask)
+        if info is None:
+            continue
+        near_shoulder = any(
+            p["origin"] == "pose"
+            and key.endswith("_shoulder")
+            and np.linalg.norm(np.subtract(p["at"], info["at"])) < 0.32 * info["reach"]
+            for key, p in pins.items()
+        )
+        name = f"flare{part}"
+        if name not in pins:
+            pins[name] = dict(
+                info, role="support" if near_shoulder else "hang", origin="silhouette", part_id=part
+            )
+
+
 def possible_pins(pins, part_id, name, midpoint, scale):
-    local = {k: p for k, p in pins.items() if p.get("part_id") == part_id and p["origin"] == "guide"}
+    local = {
+        k: p
+        for k, p in pins.items()
+        if p.get("part_id") == part_id and p["origin"] in ("guide", "silhouette")
+    }
     if local:
         return local
     allow = {
@@ -135,9 +231,11 @@ def relation(start, end, pins, scale):
     }
 
 
-def folds(rgb, ids, names, depth, ink, pins, grid):
+def folds(rgb, ids, names, depth, ink, pins, grid, reviewed=None):
     """Extract line-supported tonal transitions. A single edge is not proof of force."""
     attach(pins, ids, names)
+    if reviewed is not None:
+        sleeve_supports(pins, ids, names, reviewed)
     size = min(grid.width, grid.height)
     scale = min(1.0, 1250 / max(grid.width, grid.height))
     w, h = max(1, round(scale * grid.width)), max(1, round(scale * grid.height))
@@ -239,9 +337,9 @@ def preview(plate, segments, pins):
     for name, pin in pins.items():
         x, y = pin["at"]
         radius = pen * (2 if pin["origin"] == "pose" else 3)
-        color = "#127684" if pin["origin"] == "pose" else "#ad4a20"
+        color = {"pose": "#127684", "guide": "#ad4a20", "silhouette": "#74509f"}[pin["origin"]]
         d.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color, outline="white", width=2)
-        if pin["origin"] == "guide":
+        if pin["origin"] != "pose":
             if "towards" in pin:
                 end = np.float64(pin["towards"])
                 for u in np.arange(0, 1, 0.095):

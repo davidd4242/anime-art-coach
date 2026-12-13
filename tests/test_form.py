@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from fold_study import anchors, possible_pins, relation
+from fold_study import _flare, anchors, possible_pins, relation, sleeve_supports
 from form_color import Stroke, jobs, paint, read_guide
 from form_pose import JOINTS, consensus, model_path
 from form_study import _propose
@@ -86,6 +86,53 @@ class FormTests(unittest.TestCase):
         self.assertEqual(relation((520, 38), (530, 90), {"a": pin()}, 150)["kind"], "unknown")
         result = possible_pins({"left_hip": {**pin(), "origin": "pose"}}, 1, "sleeve", (55, 55), 128)
         self.assertEqual(result, {})
+
+    @staticmethod
+    def flare():
+        y, x = np.indices((240, 280))
+        return (y >= 20) & (y < 220) & (np.abs(x - 140 - 0.18 * (y - 120)) < 30 + (y - 20) / 10)
+
+    def test_flare_projection(self):
+        region = self.flare()
+        support = _flare(region)
+        self.assertIsNotNone(support)
+        self.assertGreater(support["widths_px"][1], 1.24 * support["widths_px"][0])
+        mirror = _flare(np.fliplr(region))
+        half = _flare(region[::2, ::2])
+        for key in ("at", "towards"):
+            x, y = support[key]
+            self.assertTrue(region[y, x])
+            np.testing.assert_allclose(mirror[key], [region.shape[1] - 1 - x, y], atol=1)
+            np.testing.assert_allclose(np.array(half[key]) * 2, support[key], atol=3)
+
+    def test_flare_requires_visible_widening(self):
+        region = self.flare()
+        self.assertIsNone(_flare(region.T))
+        self.assertIsNone(_flare(np.flipud(region)))
+        self.assertIsNone(_flare(np.ones((200, 70), bool)))
+        self.assertIsNone(_flare(np.zeros_like(region)))
+        region[119:127, :] = False
+        self.assertIsNone(_flare(region))
+
+    def test_only_reviewed_sleeve_without_artist_pin(self):
+        region = self.flare()
+        ids = region.astype(np.uint16)
+        pins = {}
+        sleeve_supports(pins, ids, {1: "top"}, region)
+        sleeve_supports(pins, ids, {1: "sleeve"}, ~region)
+        self.assertEqual(pins, {})
+        sleeve_supports(pins, ids, {1: "sleeve"}, region)
+        self.assertEqual(pins["flare1"]["role"], "hang")
+        user = {"A": {**pin(), "part_id": 1}}
+        sleeve_supports(user, ids, {1: "sleeve"}, region)
+        self.assertEqual(list(user), ["A"])
+        projected = {"right_shoulder": {"at": [130, 40], "origin": "pose"}}
+        sleeve_supports(projected, ids, {1: "sleeve"}, region)
+        self.assertEqual(projected["flare1"]["role"], "support")
+        self.assertEqual(
+            possible_pins(projected, 1, "sleeve", [144, 100], 240), {"flare1": projected["flare1"]}
+        )
+        self.assertEqual(possible_pins(projected, 2, "frill", [144, 100], 240), {})
 
     def test_mask_and_grid(self):
         _, stroke = painting_plate()
