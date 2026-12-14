@@ -149,6 +149,7 @@ def _prepare(
     keep_layers,
     models,
     mode,
+    lock_hue,
     strength,
     boost,
     method,
@@ -169,7 +170,7 @@ def _prepare(
     ref = _family_reference(target, labels)
     options = {"strength": strength, "boost": boost, "protected": protect}
     if mode == "auto":
-        calibrated, report = calibration.automatic(raw, labels, ref, **options)
+        calibrated, report = calibration.automatic(raw, labels, ref, lock_hue=lock_hue, **options)
     else:
         calibrated, report = calibration.apply(raw, labels, ref, mode=mode, **options)
     picture.save(out / "calibrated.png", calibrated)
@@ -200,6 +201,7 @@ def _prepare(
                 "excluded_changes": 0,
             },
             flat_fraction_smoothed=_flatness(filtered),
+            smoothed_sha256=digest(out / "smoothed.png"),
         )
         Image.fromarray(locks).save(out / "protected.png")
         summary["protected_sha256"] = digest(out / "protected.png")
@@ -209,6 +211,7 @@ def _prepare(
         # Numeric region maps contain no colour content and are never a
         # generator input. Keep them to replay a batch without re-segmentation.
         Image.fromarray(labels).save(out / "regions.png")
+        summary["regions_sha256"] = digest(out / "regions.png")
         return summary, cel.representative(filtered)
     return summary, None
 
@@ -246,9 +249,11 @@ def run(
     space="auto",
     require_profile=False,
     mode="auto",
+    lock_hue=False,
     strength=0.8,
     boost=0.16,
     colors=(),
+    cel_mode="connected",
     method="bilateral",
     radius=3,
     sigma=5.5,
@@ -271,6 +276,12 @@ def run(
     if not 0 <= strength <= 1 or not 0 <= boost <= 1 or not 0.9 <= nearest <= 1:
         raise ValueError("Invalid calibration options")
     ks = sorted(set(colors))
+    if cel_mode not in ("adaptive", "connected", "pixel"):
+        raise ValueError("Expected adaptive, connected or pixel cel mode")
+    if cel_mode != "connected" and not ks:
+        raise ValueError("Choose palette sizes for cel processing")
+    if cel_mode == "pixel" and nearest != 1.0:
+        raise ValueError("Pixel comparison requires the original label grid")
     if any(type(k) is not int or not 2 <= k <= 256 for k in ks):
         raise ValueError("Use a palette size from 2 to 256")
     if reuse and not ks:
@@ -305,6 +316,7 @@ def run(
             keep_layers=keep_layers,
             models=models,
             mode=mode,
+            lock_hue=lock_hue,
             strength=strength,
             boost=boost,
             method=method,
@@ -337,13 +349,24 @@ def run(
             with Image.open(folder / "regions.png") as f, Image.open(folder / "protected.png") as m:
                 mat = np.array(f)
                 lock = np.asarray(m.convert("L")) > 0
+            visible = np.zeros_like(lock)
             if layers:
                 with Image.open(folder / "visible-details.png") as masks:
                     visible = np.asarray(masks.convert("L")) > 0
+            if details:
                 calibrated = cs.load(folder / "calibrated.png", require_profile=True)
+            summary["cel_mode"] = cel_mode
             summary["palettes"] = {}
             for k in ks:
-                data, _index, stats = cel.quantize(filtered.rgba, tables[k], lock, resample=nearest, ids=mat)
+                data, _index, stats = cel.quantize(
+                    filtered.rgba,
+                    tables[k],
+                    lock,
+                    resample=nearest,
+                    ids=mat,
+                    regularize=cel_mode != "pixel",
+                    adaptive=cel_mode == "adaptive",
+                )
                 filename = f"cel-{k}.png"
                 filtered.save(folder / filename, data)
                 stats.update(file=filename, sha256=digest(folder / filename), flat_fraction=_flatness(data))
@@ -354,6 +377,13 @@ def run(
                     data = cel.restore_edges(data, filtered.rgba, lock, mat)
                     if layers:
                         data[visible] = calibrated.rgba[visible]
+                    if cel_mode == "adaptive":
+                        data, stats["transitions"] = cel.reconcile_detail(
+                            data, filtered.rgba, calibrated.rgba, lock, visible
+                        )
+                    keep = lock | visible
+                    if not np.array_equal(data[keep], calibrated.rgba[keep]):
+                        raise RuntimeError("Changed protected features or restored layers")
                     name = f"cel-{k}-detail.png"
                     filtered.save(folder / name, data)
                     stats.update(

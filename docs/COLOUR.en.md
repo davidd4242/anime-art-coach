@@ -4,6 +4,12 @@
 
 Use `--studio --colour-only` on a single, unedited illustration. This mode studies the figure, folds and hair, then applies local pigment repairs. It leaves global complexion changes, extra lights, contour redrawing and ordinary glare brushes off. Both sharp and soft edges are valid.
 
+### Round 14 evidence
+
+Shorter probes can complete an existing response. A failed fit on a non-interlaced lock can be retried on a narrower lane with the same independent validation ring. See `narrow_donors` in `paint/dye_samples.json`. When a rectangular margin contains transparent corners, a confirmed mark can pass the same 95% ownership threshold on its contour. A solid inner rim is required. Occluders, frame clipping and unverified points disable this fallback. See `contour_support` in `paint/preflight.json`.
+
+Before writing an isolated line repair, inspect `paint/inlay_guard.png` for the overlapping parts of repeated dots and short coloured inlays. `paint/dye_guard.png` remains the separate mask for uncertain dye sampling.
+
 Prepare the five models as described in [automatic painting](AUTOPAINT.en.md). Each command needs a new destination. A run with no supported defects can return an identical image.
 
 ```sh

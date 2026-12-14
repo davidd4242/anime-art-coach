@@ -27,7 +27,7 @@ class Mark:
     area: int
 
 
-def _series(marks, width, valid):
+def _series(marks, width, valid, *, triplets=None):
     """Require peers on both sides. Two pieces of a single line never suffice."""
     result = set()
     if len(marks) < 3:
@@ -58,6 +58,8 @@ def _series(marks, width, valid):
             for peer, offset, span in local:
                 if abs(span - length) < 0.38 * max(span, length) and offset @ d < -0.80 * span * length:
                     result.update((p.label, m.label, peer.label))
+                    if triplets is not None:
+                        triplets.append((p, m, peer))
             local.append((p, d, length))
     return result
 
@@ -125,6 +127,103 @@ def patterns(z, good, material, short):
         for label in _series(family, short, material):
             lut[label] = flag
     return lut[labels]
+
+
+def _inlays(lab, surface, radius, short):
+    """Find overlaid marks even when a bright streak intersects a print.
+
+    Compare the chromatic residual of each mark with its peers. Absolute
+    colour can differ on the two sides of a highlight. Require the entire
+    median window to be inside the same opaque part.
+    """
+    width = 2 * radius + 1
+    valid = cv2.erode(
+        np.uint8(surface),
+        np.ones((width, width), np.uint8),
+        borderType=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    ).astype(bool)
+    blank = np.zeros(surface.shape, np.uint8)
+    if not valid.any():
+        return blank
+    bias = np.float32([0, 128, 128])
+    codes = np.uint8(np.clip(np.rint(lab + bias), 0, 255))
+    ground = cv2.medianBlur(codes, width).astype("f") - bias
+    delta = lab - ground
+    signal = valid & (np.linalg.norm(delta[..., 1:], axis=2) > 5) & (delta[..., 0] < 1.1)
+    n, labels, stats, centres = cv2.connectedComponentsWithStats(np.uint8(signal))
+    dots = []
+    flags = np.zeros(n, np.uint8)
+    for k in range(1, n):
+        x, y, w, h, count = map(int, stats[k])
+        span = max(w, h)
+        if count < 4 or span > 9 * radius:
+            continue
+        sl = np.s_[y : y + h, x : x + w]
+        inside = labels[sl] == k
+        yy, xx = np.nonzero(inside)
+        eig = np.linalg.eigvalsh(np.cov([xx, yy]))
+        elongation = np.sqrt((eig[1] + 0.15) / (eig[0] + 0.15))
+        tint = np.median(delta[sl][inside], axis=0)
+        if elongation < 2.35 and span <= 1.8 * radius and count > 0.37 * w * h:
+            dots.append(Mark(k, centres[k], tint, np.sqrt(count), None, count))
+        elif elongation >= 3.5 and span > 3 * radius and count >= 0.5 * radius * span:
+            # A short coloured inlay gains chroma. A long white line
+            # losing chroma must remain eligible for the original repair.
+            rise = np.linalg.norm(lab[sl][inside, 1:], axis=1) - np.linalg.norm(
+                ground[sl][inside, 1:], axis=1
+            )
+            if np.median(rise) > 7 and np.percentile(rise, 15) > 4 and np.linalg.norm(tint[1:]) > 8:
+                flags[k] = ACCENT
+    triplets = []
+    for k in _series(dots, short, surface, triplets=triplets):
+        flags[k] = DOT
+    result = flags[labels]
+    # A highlight can hide part of one dot. Recover its footprint from
+    # the most complete peer, instead of dilating the entire print and
+    # leaving fragments of the very line that should be removed.
+    for left, mid, right in triplets:
+        peer = max((left, mid, right), key=lambda p: p.area)
+        for dot, predicted in (
+            (left, 2 * mid.point - right.point),
+            (mid, (left.point + right.point) * 0.5),
+            (right, 2 * mid.point - left.point),
+        ):
+            if dot.area >= 0.85 * peer.area or np.linalg.norm(dot.point - predicted) > 0.6 * peer.width:
+                continue
+            dx, dy = np.rint(predicted - peer.point).astype(int)
+            u, v, w, h, _ = stats[peer.label]
+            y, x = np.nonzero(labels[v : v + h, u : u + w] == peer.label)
+            y, x = y + v + dy, x + u + dx
+            ok = (y >= 0) & (y < result.shape[0]) & (x >= 0) & (x < result.shape[1])
+            result[y[ok], x[ok]] |= DOT
+    pad = max(1, round(0.2 * radius))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1,) * 2)
+    return cv2.dilate(result, kernel) * np.uint8(surface)
+
+
+def protect_inlays(lab, ids, readable, jobs, strokes, veto):
+    """Veto local overlap only, leaving the rest of each line editable."""
+    short = min(ids.shape)
+    radius = max(3, round(0.0024 * short))
+    pad = 8 * radius
+    count = 0
+    for action, (x, y, right, bottom), item, _ in jobs:
+        if action != "hair_line":
+            continue
+        left, top = max(0, x - pad), max(0, y - pad)
+        box = np.s_[top : bottom + pad, left : right + pad]
+        surface = (ids[box] == item.part_id) & readable[box]
+        marks = _inlays(lab[box], surface, radius, short)
+        hit = marks[y - top : bottom - top, x - left : right - left]
+        overlap = item.mask() & (hit != 0)
+        if not overlap.any():
+            continue
+        region = np.s_[y:bottom, x:right]
+        count += int((overlap & ~veto[region]).sum())
+        strokes[region][overlap] |= hit[overlap]
+        veto[region] |= overlap
+    return count
 
 
 def structure_plate(rgb, lab, visible):

@@ -82,5 +82,41 @@ python scripts/character.py calibrate drawn.png run/layer-colours --key run/key 
 1. 支持单幅 8 位图片和 16 位 PNG。输入按 ICC、PNG sRGB 与传递信息识别。无标签时默认按 sRGB 解释并记入报告。`--require-profile` 会拒绝缺少标记的图片。已知未标记的输入可指定 `--space linear` 或 `--space srgb`。ICC 的 RGB 数据由 LittleCMS 转至 sRGB，16 位转换依赖 Pillow 所链接的 [LittleCMS 原生接口](https://github.com/mm2/Little-CMS/blob/master/include/lcms2.h)。接口缺失会提示预转换，避免无声降位。
 2. 采用[标准 sRGB 分段传递函数](https://www.w3.org/TR/css-color-4/#color-conversion-code)和 D65 白点。先解码为线性 RGB，再转换 Lab。固定 L* 后沿色度方向压回色域。仅在输出时重新编码。透明通道为直通 alpha，颜色转换不对 alpha 做伽马运算。严格限色使用 8 位色盘，16 位文件按比例扩展每个色号，保留原透明度精度。
 3. `--mode auto` 先检查多个材质能否共同支持同一幅度的彩度漂移或偏色。无此证据时逐区比较保持原色、稳健均值与标准差匹配、彩度直方图匹配和中位色移动。单区候选需改善综合误差且不增大中位色差。可手选 `reinhard`、`histogram`、`median`。模式 `none` 关闭统计匹配，`--boost 0` 关闭非线性彩度增益。需要同时关闭时使用两项。
-4. 头发和皮肤在 Lab 中沿已有色相方向调整。接近色域边界时保守处理。a*b* 中位色距离用于比较不同站姿的调色偏移。输出相对输入的 ΔE00 只说明改动幅度。判断还原误差需要配准的干净原稿作为独立真值。
+4. 皮肤和头发通常沿现有色相调彩度。共同偏色在同一材质上得到独立验证时，自动模式可以纠回已偏移的色相。需严格保留输入色相可加 `--lock-hue`。报告中的 `p95_skin_hair_hue_error_deg` 衡量输出相对输入的转角。判断还原误差需要配准的干净原稿作为独立真值。
 5. NumPy 环境可从 `scripts/character_kit/calibration.py` 调用 `calibrate_tensor`。显式传入 `space` 及 `channel_axis`，布局为 HWC、CHW、NHWC 或 NCHW。接受 8 位、16 位无符号整数或有限的 [0,1] 浮点 RGB(A)。返回同形状的浮点 sRGB，透明度保持线性。没有可训练的本地解码器，调用过程无需 LPIPS 或 PatchGAN。
+
+## 第十四轮的选择依据
+
+在 `calibrate` 中用 `--detect` 分别解析输入和参考，或提供两边各自的分区记录。使用固定色卡时，制卡那一步也需要 `--study` 才能保存分材质证据。只给一份全局统计无法独立验证发色或肤色。
+
+- 共同偏色需要多个材质的支持。自动模式比较 L* 在 20 至 80 之间的三个区间。至少两个区间的明度和色彩分布可比，且至少两类材质给出相近的 a*、b* 位移，才尝试按中间调校正。在头发和皮肤上，只有提供了证据的分区可以转动色相。若彩度缩放也能解释观测值，将两种拟合在相同明度段的均值和离散程度一起比较。
+- 接近 sRGB 边界时，估算因压缩丢失的径向彩度，减弱近白、近黑及很小的校正。新色卡的 `gamut_counts` 按明度和色相记录可见样本数与触及色域边界的数量。若原色就已接近饱和，降彩度时少改。旧色卡仍可使用，缺少该字段时沿用原先的边界权重。
+- `report.json` 的 `calibration.common_drift` 记录估计，`common_selected` 表示整体候选是否实际胜出。若同时拟合了两种解释，查看 `midtones.fit_error`。`hue_correction_materials` 列出允许纠偏的发肤分区。没有参考时仅运行非线性彩度处理。
+
+## 在同一色盘上比较接缝
+
+`calibrate` 与带固定色卡的 `check` 都支持 `--cel-mode` 和 `--layers`。图层目录须来自同一张生成原图。未提供图层时仍会检查色面间的跳色。
+
+| 模式 | 严格限色版 | 细节版 |
+| --- | --- | --- |
+| `connected`，默认 | 按连通色面选色 | 沿用原流程，添加可见图层只取回蒙版内的像素 |
+| `pixel` | 逐像素选最近色，保持原始标签网格 | 用作对照，不能同时指定非 1 的 `--nearest` |
+| `adaptive` | 对被重新分配的像素，比较邻边与原图的反差，只允许改回同一位置的最近色 | 检查限色新添的接缝和丢失的彩色细线，允许在保护区外取回同坐标的过渡 |
+
+三种模式的严格版共享色数上限。自适应细节版沿接缝在线性 RGB 下取回原过渡，可能增加局部渐变。它保留可见层和保护区的校色像素，避开透明缝隙，不从遮挡猜测中取色。`report.json` 中每个色数的 `transitions` 记录候选像素与实际改动数。下列比较只切换处理方式，不更换参考、输入或色盘。
+
+```sh
+python scripts/character.py calibrate drawn.png run/planes --key run/key --study run/checked --layers run/layers --colors 64 --filter both
+python scripts/character.py calibrate drawn.png run/per-pixel --key run/key --study run/checked --layers run/layers --colors 64 --filter both --reuse run/planes/palettes.json --cel-mode pixel
+python scripts/character.py calibrate drawn.png run/edges --key run/key --study run/checked --layers run/layers --colors 64 --filter both --reuse run/planes/palettes.json --cel-mode adaptive
+python tests/verify_colour.py drawn.png run/edges
+```
+
+## 复测已知偏色
+
+```sh
+python tests/benchmark_colour.py examples/starfish.png runs/base-recovery
+python tests/benchmark_colour.py examples/momo.png runs/cross-recovery --suite cross --long-side 640
+```
+
+该命令需要本地 Studio 模型。它把偏色副本放在临时目录，逐张重新识别，结束后仅保存 `recovery.json`。原图分区用于制卡和评分，输入图分区独立计算。基准组覆盖暖、冷、降低和提高彩度，交叉组改变偏色方向。两组均包含原色对照。按种子 873401 从原稿透明度至少为 225/255 的位置抽取至多 130000 点。记录 ΔE00 均值、95 百分位、升降超过 0.1 的点数，并单列高亮触顶皮肤。发色统计与皮肤之外的统计有重叠，不能直接求和。不同尺寸仍属于同一作品。

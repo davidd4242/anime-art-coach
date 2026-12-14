@@ -3,13 +3,16 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
+import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import foreign_pigment as fp
 import lock_pigment as lp
 import pigment_review
+import stroke_context
 from colorfix import from_lab
 from studio_grid import Grid
 
@@ -82,6 +85,87 @@ def trial(kind="plain", horizontal=False, inter=False):
 
 
 class LockSamplingTests(unittest.TestCase):
+    def test_clipped_dot_is_completed_without_bridging_the_line_between_dots(self):
+        lab = np.full((68, 56, 3), [58, 51, 12], "f")
+        for y in (24, 34, 44):
+            cv2.circle(lab, (28, y), 2, (56, 42, 10), -1)
+        # The last dot is partly masked by a slanted white hair streak.
+        lab[42:47, 25:28] = [70, 29, 9]
+        flags = stroke_context._inlays(lab, np.ones(lab.shape[:2], bool), 5, 2160)
+        self.assertTrue(flags[44, 26] & stroke_context.DOT)
+        self.assertTrue(flags[24, 28] & stroke_context.DOT)
+        self.assertFalse(flags[29].any() or flags[39].any())
+
+    def test_contour_can_ignore_transparent_corners_but_not_foreground_or_clipping(self):
+        y, x = np.indices((21, 21))
+        core = (y - 10) ** 2 + (x - 10) ** 2 <= 4**2
+        halo = (y - 10) ** 2 + (x - 10) ** 2 <= 10**2
+        ids = np.uint16(halo) * 3
+        alpha = np.uint8(halo) * 255
+        mark = SimpleNamespace(
+            info={"detector": "lock_wash", "review_only": False, "opposed_samples": [9, 10, 11, 12]},
+            mask=lambda: core[6:-6, 6:-6],
+        )
+        self.assertTrue(fp._contour_support(mark, ids, alpha, 3, 6))
+        self.assertFalse(fp._contour_support(mark, ids, None, 3, 6))
+        self.assertFalse(fp._contour_support(mark, ids[:, 1:], alpha[:, 1:], 3, 6))
+        mark.info["interlaced"] = True
+        self.assertFalse(fp._contour_support(mark, ids, alpha, 3, 6))
+        mark.info["interlaced"] = False
+        alpha[0, 0] = 100
+        self.assertFalse(fp._contour_support(mark, ids, alpha, 3, 6))
+        alpha[0, 0] = 0
+        ids[0, 0] = 2
+        self.assertFalse(fp._contour_support(mark, ids, alpha, 3, 6))
+        ids[0, 0] = 0
+        alpha[10, 15] = 199
+        self.assertFalse(fp._contour_support(mark, ids, alpha, 3, 6))
+
+    def test_failed_ring_can_be_rechecked_on_the_same_narrow_lane(self):
+        z = np.full((51, 51, 3), [64, 39, 5], "f")
+        surface = np.ones(z.shape[:2], bool)
+        seed = np.zeros_like(surface)
+        seed[21:30, 21:30] = True
+        z[seed] += [-3, -10, 1]
+        z[:, :20] += [0, 9, 8]
+        z[:, 31:] += [0, -7, 7]
+        axis = np.array([0, 1])
+        self.assertIsNone(lp._fit(z, seed, surface, axis, 1800))
+        result = lp._fit(z, seed, surface, axis, 1800, narrow=True)
+        colour, _, fit, check, meta = result
+        self.assertTrue(meta["narrow_donors"])
+        self.assertFalse(meta["review_only"])
+        self.assertFalse(np.any(fit & check))
+        self.assertTrue(np.all(abs(np.where(fit | check)[1] - 25) <= 4))
+        np.testing.assert_allclose(colour[25, 25], [64, 39, 5], atol=0.001)
+        surface[30, :] = False
+        self.assertIsNone(lp._fit(z, seed, surface, axis, 1800, narrow=True))
+
+    def test_inlay_veto_only_covers_overlapping_dots_and_pigmented_strokes(self):
+        lab = np.full((1420, 1500, 3), [61, 40, 6], "f")
+        for y in (70, 82, 94):
+            cv2.circle(lab, (113, y), 2, (59, 31, 5), -1)
+        cv2.circle(lab, (113, 164), 2, (59, 31, 5), -1)
+        lab[120:138, 112:115] = [59, 51, 13]
+        lab[180:205, 112:115] = [82, 28, 0]
+        ids = np.ones(lab.shape[:2], "u1")
+        guard = np.zeros(ids.shape, bool)
+        stamps = np.zeros_like(ids)
+        target = np.ones((180, 5), bool)
+        item = SimpleNamespace(part_id=1, mask=lambda: target)
+        line = ("hair_line", (111, 50, 116, 230), item, "A1")
+        n = stroke_context.protect_inlays(lab, ids, ids > 0, [line, line], stamps, guard)
+        self.assertEqual(n, int(guard.sum()))
+        self.assertTrue(np.all(stamps[[70, 82, 94], 113] == stroke_context.DOT))
+        self.assertEqual(stamps[128, 113], stroke_context.ACCENT)
+        self.assertFalse(guard[164, 113])
+        self.assertFalse(guard[180:205].any())
+        self.assertFalse(guard[:, :111].any() or guard[:, 116:].any())
+        ids[76] = 2
+        guard.fill(False)
+        stroke_context.protect_inlays(lab, ids, ids > 0, [line], stamps, guard)
+        self.assertFalse(guard[65:100].any())
+
     def test_refit_keeps_a_darker_line_and_drops_new_target_from_donors(self):
         wash = np.full((45, 45, 3), [65, 45, 7], np.float32)
         full = np.zeros(wash.shape[:2], bool)

@@ -8,9 +8,9 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 ## Character and rendering studies
 
-[Round 13 handoff and next steps](docs/NEXT.md#next-steps)
+[Round 14 validation and next steps](docs/NEXT.md#next-steps)
 
-Use a fixed colour card and sampled HEX references across edits. After generation, calibrate the artwork against the original character and optionally render a shared 16, 32 or 64 colour palette and a detail-preserving edition. See [Colour calibration in Codex](docs/CALIBRATION.en.md) for usage, batch processing and checks.
+Use a fixed colour card and sampled HEX references across edits. Automatic calibration checks midtones across materials to distinguish colour casts from saturation shifts. For cel shading, render a shared 16, 32 or 64 colour palette and a detail edition. Add `--cel-mode adaptive` to check for new seams near ornaments and sheer cloth. See [Colour calibration in Codex](docs/CALIBRATION.en.md) for usage, batch processing and checks.
 
 Run `python scripts/character.py --help` for original-only proportion guides, local colour and light studies, detail guards, post-generation checks, layers and curve-based cleanup. The transfer workflow keeps character hue families separate from the reference's use of value and saturation. It exports guides for a separate generator. See [Character tools](docs/CHARACTER.en.md).
 

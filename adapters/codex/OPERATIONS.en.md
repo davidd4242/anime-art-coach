@@ -8,6 +8,8 @@ Use [the colour workflow](../../docs/CALIBRATION.en.md) for Codex illustration r
 
 For character illustration, run `protect` before generation to capture the palette, lighting, face and costume. Use `transfer` and `restyle` only for an explicit style request. Recompute geometry from the character original. Keep the hair and eye colour families, costume and object order unless the user asks for a redesign. Inspect the original colour reference, material regions and actual guides before generation. Re-detect the output with `check` and review candidate marks before painting. Global averages alone cannot establish a match. See [Character tools](../../docs/CHARACTER.en.md).
 
+Measure the original and the generated image separately. Inspect `calibration.common_selected` and `hue_correction_materials`. Use `--lock-hue` to enforce the observed hue of skin and hair. For artificial palette seams, export a separate `--cel-mode adaptive` run with the same palette. It can recover transitions just outside a layer mask. Use the default `connected` mode when adding a layer must leave the surrounding output unchanged. Both `calibrate` and a keyed `check` accept visible layers for the same generated image with `--colors`.
+
 1. Identify the original input and any supplied final image. Feed the original to the renderer.
 2. Install `requirements.txt` with the interpreter you will use. Try `python adapters/codex/run.py examples/momo.png runs/codex-first`. Choose a new output folder.
 3. Open `pass-1/result.png` and show both full figures at the same height. Inspect facial contours, hair locks, material edges, light-colored icons, and overlap shadows.

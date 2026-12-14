@@ -25,6 +25,16 @@ def parser():
         for name in names:
             p.add_argument(name, type=Path)
 
+    def cel_options(p):
+        p.add_argument("--lock-hue", action="store_true", help="确认有共同偏色时仍保持输入发色和肤色的色相")
+        p.add_argument(
+            "--cel-mode",
+            choices=["connected", "adaptive", "pixel"],
+            default="connected",
+            help="连通色面限色、复核边界并在细节版修复蒙版外接缝，或逐像素选色",
+        )
+        p.add_argument("--layers", type=Path, help="同一成图的可见图层目录，用于细节版")
+
     p = action("repair", "用原稿运行第十一轮异色修复与 SVG 回贴")
     arguments(p, "character", "output")
     p.add_argument("--study-only", action="store_true")
@@ -61,7 +71,7 @@ def parser():
     p.add_argument("--ref-study", type=Path, help="标准彩图的 read-style 结果")
     p.add_argument("--detect", action="store_true", help="没有分区记录时使用本地插画模型重新定位")
     p.add_argument("--guard", type=Path, help="可选同图保护记录，严格限色版依然量化保护区")
-    p.add_argument("--layers", type=Path, help="同一成图的可见图层目录，用于细节版")
+    cel_options(p)
     p.add_argument(
         "--keep-layer", action="append", default=[], help="细节版保留指定可见图层的校色结果，可重复"
     )
@@ -106,6 +116,7 @@ def parser():
     p.add_argument("--brief", type=Path, help="关联 restyle 输出目录，重测各个材质的明暗和饱和度")
     p.add_argument("--color-key", type=Path, help="核对后自动按已固定的角色色卡执行校色")
     p.add_argument("--colors", nargs="+", type=int, help="与 --color-key 一起使用，输出严格限色版及细节版")
+    cel_options(p)
     p = action("review", "接收视觉复核模块的定位和关系判断，建立校正后的保护区")
     arguments(p, "generated", "audit", "verdict", "output")
     p = action("layers", "按视觉模型给出的层序分离可见像素和不可见范围假设")
@@ -194,9 +205,11 @@ def run(a):
             space=a.space,
             require_profile=a.require_profile,
             mode=a.mode,
+            lock_hue=a.lock_hue,
             strength=a.strength,
             boost=a.boost,
             colors=a.colors,
+            cel_mode=a.cel_mode,
             method=a.filter,
             radius=a.radius,
             sigma=a.sigma,
@@ -251,8 +264,10 @@ def run(a):
     if cmd == "check":
         from character_kit.audit import compare
 
-        if a.colors and not a.color_key:
-            raise ValueError("--colors in check requires a fixed --color-key")
+        if (a.layers or a.cel_mode != "connected") and not a.colors:
+            raise ValueError("Layer or cel settings in check need --colors")
+        if (a.colors or a.lock_hue) and not a.color_key:
+            raise ValueError("--colors and --lock-hue in check require a fixed --color-key")
         if a.color_key:
             from character_kit.colour_key import verify as verify_colours
 
@@ -268,6 +283,9 @@ def run(a):
                 key=a.color_key,
                 study=a.output / "appearance",
                 colors=a.colors or (),
+                lock_hue=a.lock_hue,
+                cel_mode=a.cel_mode,
+                layers=a.layers,
                 method="both",
             )
         return result

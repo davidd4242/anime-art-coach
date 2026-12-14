@@ -82,12 +82,39 @@ def verify(source, folder):
     }
     if not report.get("palettes"):
         return result
+    require(digest(folder / "protected.png") == report["protected_sha256"], "Changed protection mask")
     locked = read_mask(folder, "protected.png", visible.shape)
+    require(int(locked.sum()) == report["edge_and_feature_pixels"], "Wrong protection count")
+    smoothed = check("smoothed.png", report.get("smoothed_sha256"))
+    require(np.array_equal(smoothed[locked], b[locked]), "Smoothing altered a protected feature")
+    if "regions_sha256" in report:
+        require(digest(folder / "regions.png") == report["regions_sha256"], "Changed surface map")
     if report.get("visible_detail_pixels"):
-        locked |= read_mask(folder, "visible-details.png", visible.shape)
+        require(
+            digest(folder / "visible-details.png") == report["visible_details_sha256"],
+            "Changed visible layer mask",
+        )
+        layers = read_mask(folder, "visible-details.png", visible.shape)
+        require(int(layers.sum()) == report["visible_detail_pixels"], "Wrong visible layer count")
+        locked |= layers
     result["detail_pixels"] = int(locked.sum())
-    check("smoothed.png")
+    result["detail_changes"] = {}
+    palette_file = folder / "palettes.json"
+    if not palette_file.is_file():
+        batch = read(folder.parent / "batch.json")
+        require(
+            any(
+                item["folder"] == folder.name and item["source_sha256"] == report["input_sha256"]
+                for item in batch["items"]
+            ),
+            "Not a member of the palette batch",
+        )
+        palette_file = folder.parent / "palettes.json"
+    key = read(palette_file)
+    require(key["reference_sha256"] == report["reference_sha256"], "Wrong palette reference")
     for k, m in report["palettes"].items():
+        require(key["palettes"][k] == m["palette"], "Palette changed")
+        require(len(m["palette"]) == len(m["counts"]) <= int(k), "Wrong palette size")
         require(m["file"] == f"cel-{int(k)}.png", "Wrong palette entry")
         x = check(m["file"], m["sha256"])
         rgb = x[visible, :3].astype(np.uint32)
@@ -102,7 +129,9 @@ def verify(source, folder):
         if m.get("detail_file"):
             require(m["detail_file"] == f"cel-{int(k)}-detail.png", "Wrong detail entry")
             panel = check(m["detail_file"], m["detail_sha256"])
-            require(np.array_equal(panel[locked], b[locked]), "Altered a protected feature")
+            changes = int(np.count_nonzero(np.any(panel[locked] != b[locked], axis=1)))
+            require(not changes, "Altered a protected feature")
+            result["detail_changes"][k] = changes
     return result
 
 

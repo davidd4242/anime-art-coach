@@ -328,7 +328,34 @@ def for_parsing(plate, fields):
     return Image.fromarray(image)
 
 
-def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
+def _contour_support(candidate, parts, alpha, part, width):
+    """Ignore empty box corners only for an independently certified lock.
+
+    A diagonal lock can be wide enough for the whole mark while missing
+    part of its rectangular frame. Require a solid inner rim and measure
+    the same owner fraction on an offset of the actual footprint.
+    """
+    proof = candidate.info
+    if (
+        proof.get("detector") != "lock_wash"
+        or proof.get("review_only", True)
+        or proof.get("interlaced")
+        or proof.get("repeated")
+        or min(proof.get("opposed_samples", (0,))) < 4
+        or alpha is None
+    ):
+        return False
+    hit = np.pad(candidate.mask(), width)
+    if hit.shape != parts.shape or np.any((parts != part) & ((parts != 0) | (alpha > 32))):
+        return False
+    d = cv2.distanceTransform(np.uint8(~hit), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    inner = d <= max(2, width / 2)
+    if np.any(inner & ((parts != part) | (alpha < 245))):
+        return False
+    return bool(np.mean(parts[d <= width] == part) >= 0.95)
+
+
+def assign(fields, ids, names, allowed, roles, *, report=None, separators=None, alpha=None):
     """Confirm ownership after parsing. An anonymous proposal grants no write access."""
     result = []
     claimed = np.zeros_like(allowed, bool)
@@ -341,6 +368,12 @@ def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
         halo = slices((max(0, x - width), max(0, y - width), r + width, b + width))
         part = int(parts[0]) if len(parts) == 1 else 0
         boundary = int(np.count_nonzero(separators[sl] & hit)) if separators is not None else 0
+        sparse = float(np.mean(ids[halo] == part)) < 0.95
+        contour = (
+            sparse
+            and names.get(part) == "hair"
+            and _contour_support(c, ids[halo], alpha[halo] if alpha is not None else None, part, width)
+        )
         if len(parts) != 1 or names.get(part) not in ("hair", "leg", "arm", "sleeve"):
             reason = "material_not_confirmed"
         elif names.get(part) == "hair" and (
@@ -352,7 +385,7 @@ def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
             reason = "protected_boundary"
         elif not allowed[sl][hit].all() or claimed[sl][hit].any():
             reason = "overlap_or_protection"
-        elif np.mean(ids[halo] == part) < 0.95:
+        elif sparse and not contour:
             reason = "insufficient_surround"
         elif (roles[halo] == hair_material.GROUP).any():
             reason = "near_grouped_glint"
@@ -371,6 +404,7 @@ def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
                     "area": int(hit.sum()),
                     "parts": parts.astype(int).tolist(),
                     "boundary_pixels": boundary,
+                    "contour_support": contour,
                     "reason": reason,
                     "detector": c.info.get("detector", "saturated"),
                     "used_for_parsing": for_reference(c.info),
@@ -389,6 +423,7 @@ def assign(fields, ids, names, allowed, roles, *, report=None, separators=None):
                             "lock",
                             "dye_zone",
                             "interlaced",
+                            "narrow_donors",
                             "opposed_samples",
                             "tangent",
                             "repeated",

@@ -121,11 +121,16 @@ def _visible_donors(surface, mask, outside):
     return seen
 
 
-def _fit(z, mask, surface, axis, scale, *, refine=True):
+def _fit(z, mask, surface, axis, scale, *, refine=True, narrow=False):
     along, across, d, near, far, xy = _plane(mask, axis, scale)
     # Keep centerline donors close to the target lane. At narrow tips
     # opposed evidence along the flow is more informative than box width.
     outside = _visible_donors(surface, mask, surface & (d > 1.8) & (d <= far))
+    if narrow:
+        # A neighbouring strand of the same colour can bias both rings.
+        # Retry along the observed lock, with the original holdout ring
+        # and all visibility, sample-count and error tests still in force.
+        outside &= abs(across) <= max(2.5, 0.5 * np.ptp(across[mask]))
     # A projected step from the surrounding tonal band is not a valid donor.
     if not outside.any():
         return None
@@ -210,7 +215,7 @@ def _fit(z, mask, surface, axis, scale, *, refine=True):
         _, clusters = cv2.connectedComponents(np.uint8(mask | extended))
         joined = clusters == clusters[mask][0]
         if np.all(joined[mask]) and mask.sum() < joined.sum() <= 1.55 * mask.sum():
-            second = _fit(z, joined, surface, axis, scale, refine=False)
+            second = _fit(z, joined, surface, axis, scale, refine=False, narrow=narrow)
             if (
                 second is not None
                 and (auto or second[-1]["review_only"])
@@ -225,6 +230,7 @@ def _fit(z, mask, surface, axis, scale, *, refine=True):
     weight[mask & coherent] = 1.0
     meta = {
         "refit": not refine,
+        "narrow_donors": narrow,
         "purpose": "local chroma excursion between opposed samples on one dyed lock",
         "detector": "lock_wash",
         "review_only": not bool(auto),
@@ -304,6 +310,16 @@ def inspect(
         warm = ((score > 4.1) & ~collar) | known
         if not warm.any():
             continue
+        # A small spot can be split when one long chord reaches a crease.
+        # Short chords can complete an existing response, never start one.
+        if reach >= 9 and not track.get("interlaced") and (warm & ~known).any():
+            near = _responses(labels, z, tangent, max(3, round(0.36 * reach)))
+            extra = (near > 4.1) & ~collar & ~warm
+            if extra.any():
+                core = warm & ~known
+                active = cv2.dilate(np.uint8(core), np.ones((7, 7), np.uint8)) > 0
+                _, linked = cv2.connectedComponents(np.uint8(core | (extra & active)))
+                warm |= extra & np.isin(linked, np.unique(linked[core]))
         _, cc, stats, _ = cv2.connectedComponentsWithStats(np.uint8(warm))
         for i in range(1, len(stats)):
             l, t, w, h, size = map(int, stats[i])
@@ -325,6 +341,8 @@ def inspect(
             origin = (int(u + x0), int(v + y0))
             owner = labels[sl] == zone_id[0]
             found = _fit(z[sl], on, owner, axis, scale)
+            if found is None and not track.get("interlaced"):
+                found = _fit(z[sl], on, owner, axis, scale, narrow=True)
             if found is None:
                 continue
             target, weight, train, check, meta = found

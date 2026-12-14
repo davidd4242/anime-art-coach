@@ -918,7 +918,7 @@ def plan(
     # colour estimate than a broad warm-spill glaze. Give it one owner.
     screening = []
     isolated = foreign_pigment.assign(
-        stains, ids, names, unused, roles, report=screening, separators=dividers | interlaced
+        stains, ids, names, unused, roles, report=screening, separators=dividers | interlaced, alpha=alpha
     )
     for item in isolated:
         x, y, end, b = item.box

@@ -18,6 +18,24 @@ CEL_PROMPT = "Flat cel-shaded anime illustration, vector art aesthetic, solid co
 COLOUR_PROMPT = "flat cel-shaded anime illustration, strict sRGB color accuracy, clean neutral white balance, no warm yellow or muddy color cast, high-contrast crisp shadows"
 EXCLUDE = "Exclude 3D render, hyper-realism, complex textures, gradient shading, muddy shadows, noise, film grain, photorealistic lighting, subsurface scattering, oily skin texture. Crisp, flat, clean visual presentation."
 STOPS = [2, 10, 25, 50, 75, 90, 98]
+GAMUT_BINS = (26, 24)
+
+
+def gamut_coordinates(lab):
+    """L* and circular hue coordinates, invariant to radial chroma scaling."""
+    rows, cols = GAMUT_BINS
+    value = np.clip(lab[:, 0] * ((rows - 1) / 100), 0, rows - 1)
+    hue = np.arctan2(lab[:, 2], lab[:, 1]) * (cols / (2 * np.pi))
+    return value, hue
+
+
+def _gamut_counts(pixels, lab):
+    """Count edge occupancy without retaining any pixel coordinates."""
+    rows, cols = GAMUT_BINS
+    light, hue = gamut_coordinates(lab)
+    bins = np.rint(light).astype(int) * cols + np.rint(hue).astype(int) % cols
+    clipped = (pixels.min(1) == 0) | (pixels.max(1) == np.iinfo(pixels.dtype).max)
+    return np.stack([np.bincount(b, minlength=rows * cols) for b in (bins, bins[clipped])])
 
 
 def continuous_fabric(raw, labels):
@@ -140,6 +158,8 @@ def profiles(rgb, ids):
         lab = cs.lab(cs.decode(sw))
         record = summarize(lab, minimum=1 if idx is None or key == "other" else 12)
         if record:
+            if idx is None:
+                record["gamut_counts"] = _gamut_counts(sw, lab)
             # Correlate only comparable brightness ranges when there are
             # enough independent samples on both sides.
             record["bands"] = {}

@@ -304,7 +304,49 @@ def _flat_regions(clean, locked, ids, index, palette):
     _skin_planes(ids, valid, values, palette, index)
 
 
-def quantize(clean, palette, locked, *, resample=1.0, regularize=True, ids=None):
+def _check_boundaries(clean, labels, nearest, palette, locked):
+    """Reconsider only pixels reassigned by plane smoothing.
+
+    Compare the nearest original swatch with the plane label at each
+    position. Neighbours supply contrast evidence, never a replacement
+    colour. Alternating parities keep adjacent decisions independent.
+    """
+    solid = clean[:, :, 3] >= 0.85 * np.iinfo(clean.dtype).max
+    h, w = solid.shape
+    yy, xx = np.nonzero(solid & ~locked & (labels != nearest))
+    changed = 0
+    for parity in (0, 1):
+        positions = np.flatnonzero((xx + yy) % 2 == parity)
+        for start in range(0, len(positions), 120000):
+            ix = positions[start : start + 120000]
+            y, x = yy[ix], xx[ix]
+            prev = palette[labels[y, x]]
+            new = palette[nearest[y, x]]
+            reference = cs.lab(cs.decode(clean[y, x, :3]))
+            safe = np.ones(len(y), bool)
+            improvement = np.zeros(len(y), np.float32)
+            for dy, dx in ((0, -1), (0, 1), (1, 0), (-1, 0)):
+                j, i = np.clip(y + dy, 0, h - 1), np.clip(x + dx, 0, w - 1)
+                valid = solid[j, i] & ((j != y) | (i != x))
+                neighbour = palette[labels[j, i]]
+                gap = np.linalg.norm(reference - cs.lab(cs.decode(clean[j, i, :3])), axis=1)
+                old = np.linalg.norm(prev - neighbour, axis=1)
+                alt = np.linalg.norm(new - neighbour, axis=1)
+                strong = valid & (gap >= 6.5)
+                smooth = valid & (gap < 3.5)
+                # Veto buying a line on one side at the cost of a new
+                # seam on the other, or flattening a genuine stroke.
+                safe &= ~(smooth & (alt > old + 1) & (alt > 5.5))
+                safe &= ~(strong & (old > alt + 1) & (alt < 0.5 * gap))
+                improvement += np.where(strong, np.minimum(alt, gap) - np.minimum(old, gap), 0)
+                improvement += np.where(smooth, np.maximum(0, old - 5) - np.maximum(0, alt - 5), 0)
+            take = safe & (improvement > 2.5)
+            labels[y[take], x[take]] = nearest[y[take], x[take]]
+            changed += int(take.sum())
+    return changed
+
+
+def quantize(clean, palette, locked, *, resample=1.0, regularize=True, ids=None, adaptive=False):
     if not 0.9 <= resample <= 1:
         raise ValueError("Nearest scale must lie in [0.9,1]")
     if len(palette) < 1 or len(palette) > 256:
@@ -332,7 +374,9 @@ def quantize(clean, palette, locked, *, resample=1.0, regularize=True, ids=None)
             penalty.ravel()[ix] = d[:, 1] ** 2 - d[:, 0] ** 2
         else:
             index.ravel()[ix] = label
+    changed = 0
     if refine:
+        nearest = index.copy() if adaptive else None
         # Remove isolated high-frequency choices while leaving deliberate
         # small accents in place. Exclude an alternative across a strong edge.
         can_move = valid & (penalty < 20)
@@ -365,6 +409,8 @@ def quantize(clean, palette, locked, *, resample=1.0, regularize=True, ids=None)
             lanes = ids.copy()
             lanes[np.isin(ids, [ID["coloured_cloth"], ID["draped_cloth"]])] = ID["white_cloth"]
             _flat_regions(clean, locked, lanes, index, lab)
+        if adaptive:
+            changed = _check_boundaries(clean, index, nearest, lab, locked)
     if resample != 1:
         size = (max(1, round(w * resample)), max(1, round(h * resample)))
         tmp = cv2.resize(index, size, interpolation=cv2.INTER_NEAREST_EXACT)
@@ -391,6 +437,7 @@ def quantize(clean, palette, locked, *, resample=1.0, regularize=True, ids=None)
             "counts": hist.tolist(),
             "alpha_changes": 0,
             "nearest_scale": resample,
+            "boundary_reassignments": changed,
             "solid_pixels": int(valid.sum()),
             "palette_scope": "Nonzero-alpha straight RGB, alpha retained at native precision",
         },
@@ -445,3 +492,90 @@ def restore_edges(flat, filtered, locked, ids):
     ):
         raise RuntimeError("Detail or alpha changed")
     return result
+
+
+def _transition_weights(original, detail, visible, solid, radius, broad):
+    """Look for jumps absent from the source, including polygon cut lines."""
+    lab = cs.lab(cs.decode(original))
+    flat = cs.lab(cs.decode(detail))
+    seams = np.zeros_like(solid)
+    borders = np.zeros_like(solid)
+    strokes = np.zeros_like(solid)
+    for a, b in ((np.s_[:-1, :], np.s_[1:, :]), (np.s_[:, :-1], np.s_[:, 1:])):
+        valid = solid[a] & solid[b]
+        gap = np.linalg.norm(lab[a] - lab[b], axis=2)
+        rendered = np.linalg.norm(flat[a] - flat[b], axis=2)
+        extra = rendered - gap
+        artificial = valid & (gap < 3.3) & (extra > 4.2)
+        cut = valid & (visible[a] != visible[b]) & (gap < 3.3) & (extra > 1.1)
+        # A narrow chromatic mark may have no luminance edge at all.
+        lost = valid & (gap >= 5.5) & (rendered < 0.6 * gap)
+        for part in (a, b):
+            seams[part] |= artificial
+            # A large palette jump across a smooth value ramp needs
+            # more room than a one-code transition near a cel contour.
+            borders[part] |= cut | (artificial & (extra > 12))
+            strokes[part] |= lost
+
+    def taper(mask, width):
+        if not mask.any():
+            return np.zeros_like(mask, np.float32)
+        distance = cv2.distanceTransform(np.uint8(~mask), cv2.DIST_L2, 5)
+        t = np.clip(1 - distance / width, 0, 1)
+        return t * t * (3 - 2 * t)
+
+    ramp = np.maximum(taper(seams, radius), taper(borders, broad))
+    return np.maximum(ramp, taper(strokes, 2)), seams | borders, strokes
+
+
+def reconcile_detail(detail, filtered, calibrated, locked, visible):
+    """Recover only unsupported transitions, sampling the same source coordinate.
+
+    Exact visible-layer pixels are already present. Fade outwards on the
+    *unlocked* side. No blur kernel mixes a foreground object and a layer
+    behind it, and the strict palette asset is never modified.
+    """
+    h, w = detail.shape[:2]
+    if (
+        filtered.shape != detail.shape
+        or calibrated.shape != detail.shape
+        or (locked.shape != (h, w) or visible.shape != (h, w))
+    ):
+        raise ValueError("Misaligned transition inputs")
+    radius = int(np.clip(round(max(h, w) / 480), 2, 6))
+    broad = radius * 4
+    peak = np.iinfo(detail.dtype).max
+    out = detail.copy()
+    seams = strokes = changed = 0
+    for start in range(0, h, 320):
+        last = min(h, start + 320)
+        lo = max(0, start - broad - 2)
+        section = np.s_[lo : min(h, last + broad + 2)]
+        core = np.s_[start - lo : last - lo]
+        block = detail[section]
+        solid = block[:, :, 3] >= 0.9 * peak
+        if not solid.any():
+            continue
+        r, edge, weak = _transition_weights(
+            calibrated[section, :, :3], block[:, :, :3], visible[section], solid, radius, broad
+        )
+        usable = solid[core] & ~locked[start:last] & ~visible[start:last]
+        seams += int((edge[core] & usable).sum())
+        strokes += int((weak[core] & usable).sum())
+        m = usable & (r[core] > 0)
+        if not m.any():
+            continue
+        old = block[core][m, :3]
+        target = filtered[start:last][m, :3]
+        recover = weak[core][m]
+        target[recover] = calibrated[start:last][m, :3][recover]
+        result = np.rint(cs.linear_mix(old, target, r[core][m]) * peak).astype(detail.dtype)
+        changed += int(np.any(old != result, axis=1).sum())
+        out[start:last, :, :3][m] = result
+    return out, {
+        "seam_pixels": seams,
+        "stroke_pixels": strokes,
+        "changed_pixels": changed,
+        "radius": radius,
+        "layer_radius": broad,
+    }

@@ -373,6 +373,12 @@ def verify_paint(folder, report, original, result, changed, ids):
             assert ((zones[guard] != 0) | dividers[guard]).all()
             assert (locks[guard] != 0).all()
             assert png(folder / "colour_protected.png")[guard].all()
+        if "inlay_guard_pixels" in report["parsing"]:
+            inlays = png(d / "inlay_guard.png") > 0
+            assert int(inlays.sum()) == report["parsing"]["inlay_guard_pixels"]
+            assert ((flags[inlays] & 3) != 0).all()
+            assert not changed[inlays].any() and not (roles[inlays] == 4).any()
+            assert png(folder / "colour_protected.png")[inlays].all()
         samples = read("dye_samples")
         assert zones.shape == locks.shape and int(zones.max()) == report["parsing"]["dye_zones"]
         assert not zones[dividers | (locks == 0) | (roles == 1) | (roles == 2)].any()

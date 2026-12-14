@@ -6,11 +6,121 @@ import numpy as np
 from skimage.color import deltaE_ciede2000
 
 from . import colourspace as cs
-from .colour_key import profiles, summarize
+from .colour_key import GAMUT_BINS, gamut_coordinates, profiles, summarize
 from .surfaces import NAMES
 
 LOCK_HUE = {"face", "arm", "leg", "leg_left", "leg_right", "front_hair", "back_hair"}
 NEUTRAL = {"white_cloth", "draped_cloth"}
+
+
+def _interior_scale(src, ref, scale):
+    """Avoid fitting a radial gain to the compressed end of a palette."""
+    ratios = []
+    for key in ("1", "2", "3"):
+        a, b = src.get("bands", {}).get(key), ref.get("bands", {}).get(key)
+        if not a or not b or abs(a["L"][3] - b["L"][3]) > 1.5:
+            continue
+        # Compare the tenth and twenty-fifth percentiles away from the
+        # achromatic axis. Require support across at least two bands.
+        for x, y in zip(a["C"][1:3], b["C"][1:3], strict=True):
+            if min(x, y) > 4:
+                ratios.append(y / x)
+    if len(ratios) >= 3:
+        estimate = float(np.median(ratios))
+        if (
+            max(0.52, 0.90 * scale) < estimate < 0.99 * scale
+            and np.median(abs(np.subtract(ratios, estimate))) < 0.025
+        ):
+            return estimate
+    return scale
+
+
+def _boundary_confidence(current, reference):
+    """Estimated reliability of reducing chroma at the sRGB boundary."""
+    src, ref = current.get("gamut_counts"), reference.get("gamut_counts")
+    if src is None or ref is None:  # older fixed colour keys
+        return None
+    rows, cols = GAMUT_BINS
+    src, ref = np.asarray(src, float), np.asarray(ref, float)
+    if src.shape != (2, rows * cols) or ref.shape != src.shape:
+        raise ValueError("Wrong colour key gamut histogram dimensions")
+    if any(
+        not np.isfinite(hist).all() or (hist < 0).any() or (hist[1] > hist[0]).any() for hist in (src, ref)
+    ):
+        raise ValueError("Invalid colour key gamut counts")
+    n, hit = src
+    m, previous = ref
+    coverage = (n / current["n"]) / np.maximum(m / reference["n"], 1e-8)
+    known = (np.minimum(n, m) > 16) & (hit >= 6) & (coverage > 0.55) & (coverage < 1.82)
+    shared = (previous / np.maximum(m, 1)) / np.maximum(hit / np.maximum(n, 1), 1e-6)
+    # When the reference also touches the same edge, the saturated
+    # swatch may be deliberate. Prefer the unmodified value there.
+    confidence = 0.18 * np.clip(1 - shared / 0.3, 0, 1) ** 2
+    return np.where(known, confidence, 0.08).reshape(rows, cols).astype("f")
+
+
+def _lookup(table, values):
+    """Bilinear interpolation with circular wrap at the hue seam."""
+    v, h = gamut_coordinates(values)
+    i, j = np.floor(v).astype(int), np.floor(h).astype(int)
+    x = (h - j).astype("f")
+    y = (v - i).astype("f")
+    k = np.minimum(i + 1, len(table) - 1)
+    j, l = j % table.shape[1], (j + 1) % table.shape[1]
+    return (1 - y) * ((1 - x) * table[i, j] + x * table[i, l]) + y * ((1 - x) * table[k, j] + x * table[k, l])
+
+
+def _midtones(src, ref, groups, coarse):
+    """Confirm a translation using comparable L* bands, independent of position.
+
+    A bright swatch touching the sRGB boundary has lost some of its chroma.
+    Counting each sunlit limb as a separate estimate can bias the whole image.
+    Require both a stable distribution shape and agreement across materials.
+    """
+    offsets = {}
+    for key in ("1", "2", "3"):  # 20 <= L* < 80
+        a, b = src.get("bands", {}).get(key), ref.get("bands", {}).get(key)
+        if not a or not b:
+            continue
+        coverage = (a["n"] / src["n"]) / (b["n"] / ref["n"])
+        mean = np.subtract(b["mean"], a["mean"])
+        median = np.subtract(b["median"], a["median"])
+        if (
+            0.80 <= coverage <= 1.25
+            and np.percentile(abs(np.subtract(a["L"], b["L"])), 80) <= 0.75
+            and np.linalg.norm(np.subtract(a["std"], b["std"])) <= 0.85
+            and np.linalg.norm(mean - median) <= 0.85
+        ):
+            offsets[key] = mean
+    if len(offsets) < 2:
+        return None
+    shift = np.median(list(offsets.values()), axis=0)
+    size = np.linalg.norm(shift)
+    if not 1.2 < size <= 12 or np.linalg.norm(coarse - shift) > 0.5 * size:
+        return None
+    bands = [k for k, d in offsets.items() if np.linalg.norm(d - shift) <= 0.65]
+    if len(bands) < 2:
+        return None
+    shift = np.median([offsets[k] for k in bands], axis=0)
+    names, families = [], set()
+    for name, family, current, target in groups:
+        for key in bands:
+            a = current.get("bands", {}).get(key)
+            b = target.get("bands", {}).get(key)
+            if not a or not b:
+                continue
+            delta = np.subtract(b["median"], a["median"])
+            if (
+                abs(a["L"][3] - b["L"][3]) <= 1.5
+                and np.linalg.norm(delta - shift) <= 1.0
+                and np.linalg.norm(np.subtract(b["mean"], a["mean"]) - shift) <= 1.25
+            ):
+                families.add(family)
+                names.append(name)
+                break
+    if len(families) < 2:
+        return None
+    return {"offset_ab": shift.tolist(), "bands": bands, "materials": names}
 
 
 def common_drift(current, reference):
@@ -27,7 +137,7 @@ def common_drift(current, reference):
     groups = []
     for name, a in current.items():
         b = reference.get(name)
-        if name in ("global", "other", "outside") or not b:
+        if name in ("global", "other", "outside") or not b or b is ref:
             continue
         ratio = (a["n"] / src["n"]) / (b["n"] / ref["n"])
         if min(a["n"], b["n"]) < 150 or not 0.53 < ratio < 1.87:
@@ -45,6 +155,7 @@ def common_drift(current, reference):
             and len({family for name, family, _, _ in groups if name in keys}) >= 2
         )
 
+    gain = None
     source_c, ref_c = np.asarray(src["C"]), np.asarray(ref["C"])
     take = (source_c > 3) & (ref_c > 3)
     if take.sum() >= 3:
@@ -59,11 +170,14 @@ def common_drift(current, reference):
                 k for k, _, a, b in groups if abs(a["C"][4] * scale - b["C"][4]) < max(0.75, 0.12 * b["C"][4])
             ]
             if agree(matches):
-                return {"type": "gain", "scale": scale, "support": matches}
+                gain = {"type": "gain", "scale": scale, "support": matches}
+                if scale < 1 and "gamut_counts" in src and "gamut_counts" in ref:
+                    gain["scale"] = _interior_scale(src, ref, scale)
+                    gain["coarse_scale"] = scale
     delta = np.subtract(ref["mean"], src["mean"])
     magnitude = np.linalg.norm(delta)
     if not 1.2 < magnitude <= 12:
-        return None
+        return gain
     votes = {
         k: np.subtract(b["median"], a["median"])
         for k, _, a, b in groups
@@ -71,21 +185,113 @@ def common_drift(current, reference):
     }
     if agree(votes):
         shift = (delta + np.median(list(votes.values()), axis=0)) / 2
-        return {"type": "cast", "offset_ab": shift.tolist(), "support": list(votes)}
-    return None
+        evidence = _midtones(src, ref, groups, shift)
+        if evidence is None:
+            return gain or {"type": "cast", "offset_ab": shift.tolist(), "support": list(votes)}
+        if gain:
+            # A cast can change the radius distribution like a gain,
+            # especially if one hair colour covers most of the picture.
+            # Compare the *vectors* in the same matched bands before
+            # accepting either explanation. A gain also scales the spread.
+            errors = []
+            for key in evidence["bands"]:
+                a, b = src["bands"][key], ref["bands"][key]
+                before, target = [np.r_[p["mean"], p["std"]] for p in (a, b)]
+                delta = np.r_[evidence["offset_ab"], 0, 0]
+                errors.append(
+                    (np.linalg.norm(before * gain["scale"] - target), np.linalg.norm(before + delta - target))
+                )
+            scale_err, cast_err = np.median(errors, axis=0)
+            if scale_err <= cast_err + 0.25:
+                return gain
+            evidence["fit_error"] = {"gain": float(scale_err), "cast": float(cast_err)}
+        return {
+            "type": "cast",
+            "offset_ab": evidence["offset_ab"],
+            "coarse_ab": shift.tolist(),
+            "support": list(votes),
+            "midtones": evidence,
+        }
+    return gain
 
 
-def _common(values, drift, strength, lock_hue, encoded=None):
+def _boundary_shift(values, encoded, shift):
+    """Estimate the missing radial component at a clipped sRGB channel.
+
+    At fixed L*, gamut compression shortens an a*b* ray. Undoing just the
+    measured cast can therefore darken the chroma of an already clipped
+    highlight. Solve for the smallest radial compensation that keeps the
+    active channel near its boundary, then shrink this uncertain estimate.
+    """
+    rgb = cs.unit(encoded)
+    gap = np.minimum(rgb, 1 - rgb)
+    weight = np.clip(1 - gap * 127.5, 0, 1)
+    at = weight.max(axis=1) > 0
+    if not at.any():
+        return shift
+    sample = values[at]
+    ab = sample[:, 1:]
+    radius = np.linalg.norm(ab, axis=1)
+    ray = ab / np.maximum(radius[:, None], 1e-5)
+    moved = sample.copy()
+    moved[:, 1:] += shift[at]
+    probe = sample.copy()
+    probe[:, 1:] += ray
+    origin = cs.from_lab(sample)
+    change = cs.from_lab(moved) - origin
+    slope = cs.from_lab(probe) - origin
+    # One least-squares step over the active channels, fading smoothly
+    # over the last two sRGB codes (also for native 16-bit inputs).
+    grad = slope * weight[at]
+    distance = -np.sum(change * grad, axis=1) / np.maximum(np.sum(slope * grad, axis=1), 1e-12)
+    size = np.linalg.norm(shift[at], axis=1)
+    distance = np.clip(distance, 0, np.minimum(1.5 * size, 1.5 * radius))
+    updated = shift.copy()
+    contact = weight[at].max(axis=1)
+    step = shift[at] + (0.85 * distance * contact)[:, None] * ray
+    # A residual below the quantization uncertainty at a saturated
+    # channel should not flip a highlight by a single RGB code.
+    reliable = np.clip((np.linalg.norm(step, axis=1) - 0.65) / 0.8, 0, 1)
+    updated[at] = step * (1 - contact * (1 - reliable))[:, None]
+    return updated
+
+
+def _common(values, drift, strength, lock_hue, encoded=None, boundary=None):
     """Correct a shared exposure-independent drift without importing a reference hue."""
     dst = values.copy()
     ab = values[:, 1:]
     if drift["type"] == "gain":
-        dst[:, 1:] = ab * (1 + strength * (drift["scale"] - 1))
+        amount = strength * (drift["scale"] - 1)
+        if amount > 0 and encoded is not None and encoded.dtype == np.uint8:
+            # Near-neutral 8-bit colours can differ by one channel code
+            # after rounding. Amplifying this difference invents a tint.
+            amount = amount * np.clip((np.linalg.norm(ab, axis=1, keepdims=True) - 0.5) / 0.2, 0, 1)
+        dst[:, 1:] = ab * (1 + amount)
     else:
         shift = np.array(drift["offset_ab"], dtype=values.dtype)
-        # For skin and hair project the correction onto the observed hue ray.
-        # Neutral pixels stay neutral and cannot acquire an opposite tint.
         chroma = np.linalg.norm(ab, axis=1, keepdims=True)
+        if "midtones" in drift and encoded is not None:
+            # The apparent hue of a pale surface includes the cast. Only
+            # remove that translation if matching midtones corroborate it.
+            support = np.clip(chroma - 0.02, 0, 1)
+            headroom = np.minimum(values[:, :1], 100 - values[:, :1])
+            fade = np.clip((headroom - 0.8) / 1.2, 0, 1)
+            delta = fade * _boundary_shift(values, encoded, shift * support)
+            if lock_hue:
+                # Project the correction onto the existing hue ray. Use
+                # the CIEDE2000 a* weighting at the observed chroma, and
+                # skip weak projections dominated by the angular error.
+                c7 = (chroma / 25) ** 7
+                weight = 1.5 - 0.5 * np.sqrt(c7 / (1 + c7))
+                metric = ab.copy()
+                metric[:, :1] *= weight**2
+                gain = np.sum(metric * delta, axis=1, keepdims=True) / np.maximum(
+                    np.sum(metric * ab, axis=1, keepdims=True), 1e-6
+                )
+                reliable = np.clip((abs(gain) * chroma - 0.5) / 1.25, 0, 1)
+                delta = ab * np.clip(gain * reliable, -1, 1)
+            dst[:, 1:] = ab + strength * delta
+            return dst
         support = np.clip(chroma / 2.5, 0, 1)
         if lock_hue:
             ray = ab / np.maximum(chroma, 1.0e-5)
@@ -96,8 +302,13 @@ def _common(values, drift, strength, lock_hue, encoded=None):
         # desaturation. Avoid extrapolating through that lost information.
         rgb = cs.unit(encoded)
         distance = np.minimum(1 - rgb.max(1), rgb.min(1))
-        confidence = np.clip(distance / 0.022, 0, 1)
-        confidence = 0.18 + 0.82 * confidence**2 * (3 - 2 * confidence)
+        if boundary is None:
+            floor = 0.18
+            confidence = np.clip(distance / 0.022, 0, 1)
+        else:
+            floor = _lookup(boundary, values)
+            confidence = np.clip(distance * (255 / 2.5), 0, 1)
+        confidence = floor + (1 - floor) * confidence**2 * (3 - 2 * confidence)
         dst[:, 1:] = ab + confidence[:, None] * (dst[:, 1:] - ab)
     return dst
 
@@ -277,6 +488,7 @@ def apply(
     protected=None,
     _drift=None,
     _profile=None,
+    lock_hue=False,
 ):
     if labels.shape != raw.shape[:2]:
         raise ValueError("Unmatched material plate")
@@ -288,6 +500,9 @@ def apply(
     if protect.shape != labels.shape:
         raise ValueError("Wrong guard dimensions")
     input_profile = profiles(raw, labels) if _profile is None else _profile
+    boundary_confidence = None
+    if _drift and _drift.get("scale", 1) < 1:
+        boundary_confidence = _boundary_confidence(input_profile["global"], reference["global"])
     result = raw.copy()
     limit = np.iinfo(raw.dtype).max
     mask = (raw[:, :, 3] >= 0.05 * limit) & ~protect
@@ -320,7 +535,9 @@ def apply(
             initial = raw.reshape(-1, 4)[ix, :3]
             source = cs.lab(cs.decode(initial))
             if _drift:
-                target = _common(source, _drift, strength, group in LOCK_HUE, initial)
+                confirmed = _drift.get("midtones", {}).get("materials", ())
+                locked = group in LOCK_HUE and (lock_hue or group not in confirmed)
+                target = _common(source, _drift, strength, locked, initial, boundary_confidence)
             else:
                 target = transform(source, group, part, ref, strength=strength, boost=boost, mode=mode)
             # Scale only the Lab chroma displacement. No RGB-domain blending.
@@ -380,7 +597,7 @@ def apply(
     return result, report
 
 
-def automatic(raw, labels, reference, *, strength=0.8, boost=0.16, protected=None):
+def automatic(raw, labels, reference, *, strength=0.8, boost=0.16, protected=None, lock_hue=False):
     """Use a corroborated common correction or independently select each material."""
     if not reference:
         return apply(raw, labels, None, mode="none", strength=strength, boost=boost, protected=protected)
@@ -404,6 +621,7 @@ def automatic(raw, labels, reference, *, strength=0.8, boost=0.16, protected=Non
         if anchor is not None:
             scores[k] = {"keep": score(a, anchor)}
     drift = common_drift(initial, reference)
+    selected_common = False
     methods = ["reinhard", "histogram", "median"]
     if drift:
         methods.insert(0, "common")
@@ -418,6 +636,7 @@ def automatic(raw, labels, reference, *, strength=0.8, boost=0.16, protected=Non
             protected=protected,
             _profile=initial,
             _drift=drift if method == "common" else None,
+            lock_hue=lock_hue,
         )
         profile = profiles(candidate, labels)
         summary[method] = {
@@ -436,6 +655,7 @@ def automatic(raw, labels, reference, *, strength=0.8, boost=0.16, protected=Non
                 and residual(profile[key], anchor) <= residual(initial[key], anchor) + 1.0e-6
             ):
                 result = candidate
+                selected_common = True
                 for key, options in scores.items():
                     options[method] = score(profile[key], reference[key])
                     picks[key] = method
@@ -490,6 +710,13 @@ def automatic(raw, labels, reference, *, strength=0.8, boost=0.16, protected=Non
     return result, {
         "algorithm": "auto",
         "common_drift": drift,
+        "common_selected": selected_common,
+        "hue_correction_materials": sorted(
+            LOCK_HUE.intersection(drift.get("midtones", {}).get("materials", ()))
+        )
+        if selected_common and not lock_hue
+        else [],
+        "hue_lock_forced": lock_hue,
         "reference_strength": strength,
         "nonlinear_boost": boost,
         "candidates": summary,
