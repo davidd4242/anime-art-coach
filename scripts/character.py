@@ -35,6 +35,20 @@ def parser():
         )
         p.add_argument("--layers", type=Path, help="同一成图的可见图层目录，用于细节版")
 
+    p = action("inspect", "只读原稿，输出原尺寸部位、骨架、发束、层序、受力与明暗证据", models=True)
+    arguments(p, "source", "output")
+    p.add_argument("--layers", action="store_true", help="另存按明暗角色分开的可见像素，不补画遮挡")
+    p = action("verify-inspection", "核对自动读图结果、坐标和原稿摘要")
+    arguments(p, "source", "output")
+    p = action("inspect-point", "查询已核验读图中的部位、发束、色号与复核理由")
+    arguments(p, "source", "inspection")
+    p.add_argument("--point", nargs=2, action="append", required=True, type=int, metavar=("X", "Y"))
+    p = action("recheck", "核对单次回贴后重新读图，拒绝旧蒙版、越界和透明度变化", models=True)
+    arguments(p, "before", "inspection", "selection", "repair", "output")
+    p.add_argument("--protect", type=Path, help="已确认的上一轮复核目录，或原尺寸黑白保护区")
+    p = action("cycle-streak", "仅处理已确认的红发孤立白线，输出局部候选和下一轮读图记录", models=True)
+    arguments(p, "source", "inspection", "selection", "output")
+    p.add_argument("--protect", type=Path, help="与 mask 步骤相同的保护记录")
     p = action("repair", "用原稿运行第十一轮异色修复与 SVG 回贴")
     arguments(p, "character", "output")
     p.add_argument("--study-only", action="store_true")
@@ -126,9 +140,16 @@ def parser():
     p = action("mask", "按视觉模型指出的问题创建独立局部重绘蒙版和裁片")
     arguments(p, "generated", "verdict", "output")
     p.add_argument("--layers", type=Path, help="在层序文件指定的可见表面内限制局部蒙版")
+    p.add_argument(
+        "--inspection", type=Path, help="用本版原图的自动读图记录限制到指定 part_ids 和可选 lock_ids"
+    )
+    p.add_argument("--protect", type=Path, help="排除已接受的上一轮复核目录或原尺寸黑白保护区")
     p = action("apply", "仅在获准蒙版内回贴局部生成结果")
     arguments(p, "generated", "request", "repaint", "output")
     p.add_argument("--registration", type=Path)
+    p.add_argument(
+        "--native-patch", action="store_true", help="精确回贴已对齐的原尺寸不透明裁片，需绑定读图记录"
+    )
     p = action("restore", "按视觉蒙版从角色原稿直接取回细节，生成图坐标不变")
     arguments(p, "character", "generated", "verdict", "output")
     p = action("balance", "按同类亮面和成组笔触校正画风迁移的明度、饱和度，避开保护区")
@@ -152,6 +173,22 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd == "cycle-streak":
+        from character_kit.streak import cycle
+
+        return cycle(a.source, a.inspection, a.selection, a.output, a.models, protect=a.protect)
+    if cmd == "recheck":
+        from character_kit.recheck import recheck
+
+        return recheck(a.before, a.inspection, a.selection, a.repair, a.output, a.models, protect=a.protect)
+    if cmd in ("inspect", "verify-inspection", "inspect-point"):
+        from character_kit import inspection
+
+        if cmd == "inspect":
+            return inspection.run(a.source, a.output, a.models, layers=a.layers)
+        if cmd == "inspect-point":
+            return inspection.points(a.source, a.inspection, a.point)
+        return inspection.verify(a.source, a.output)
     if cmd == "repair":
         args = [
             sys.executable,
@@ -306,11 +343,13 @@ def run(a):
     if cmd == "mask":
         from character_kit.repair import make_request
 
-        return make_request(a.generated, a.verdict, a.output, layers=a.layers)
+        return make_request(
+            a.generated, a.verdict, a.output, layers=a.layers, inspection=a.inspection, protect=a.protect
+        )
     if cmd == "apply":
         from character_kit.repair import apply
 
-        return apply(a.generated, a.request, a.repaint, a.output, a.registration)
+        return apply(a.generated, a.request, a.repaint, a.output, a.registration, native_patch=a.native_patch)
     if cmd == "restore":
         from character_kit.repair import restore_original
 

@@ -11,7 +11,40 @@ from .observe import digest, read, rgba, save, write
 from .pieces import bbox, poly
 
 
-def make_request(source, review, output, *, layers=None):
+def _colour_component(raw, mark, seed):
+    """Intersect a scoped target with one connected area of similar visible colour.
+
+    Always compare to the fixed sample, not the last neighbour. A gradual
+    colour ramp must not let a flood fill walk across the whole strand.
+    """
+    from . import colourspace
+
+    x, y = seed["xy"]
+    tolerance = seed["delta_e76"]
+    h, w = mark.shape
+    if type(x) is not int or type(y) is not int or not (0 <= x < w and 0 <= y < h and mark[y, x]):
+        raise ValueError("The colour seed must remain inside the approved region")
+    if type(tolerance) not in (int, float) or not np.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("Specify a finite non-negative Lab distance")
+    if raw[y, x, 3] != 255:
+        raise ValueError("Use an opaque colour sample")
+    l, t, r, b = bbox(mark)
+    tile = raw[t:b, l:r]
+    eligible = mark[t:b, l:r] & (tile[:, :, 3] == 255)
+    reference = colourspace.lab(colourspace.decode(raw[y, x, :3]))
+    samples = colourspace.lab(colourspace.decode(tile[eligible, :3]))
+    near = np.zeros_like(eligible)
+    near[eligible] = np.linalg.norm(samples - reference, axis=1) <= tolerance
+    _, ids = cv2.connectedComponents(near.astype("u1"), connectivity=4)
+    chosen = ids[y - t, x - l]
+    if not chosen:
+        raise ValueError("Missing seed component")
+    result = np.zeros_like(mark)
+    result[t:b, l:r] = ids == chosen
+    return result
+
+
+def make_request(source, review, output, *, layers=None, inspection=None, protect=None):
     spec = read(review)
     output = Path(output)
     if spec.get("source_sha256") != digest(source):
@@ -21,6 +54,21 @@ def make_request(source, review, output, *, layers=None):
     if list(im.size) != spec["size"]:
         raise ValueError("Different source dimensions")
     width, height = im.size
+    scope_check = inventory_hash = guard = guard_hash = None
+    if inspection is not None or protect is not None:
+        from . import colourspace, recheck
+
+        pixels = colourspace.load(source).rgba
+        if pixels.dtype != np.uint8 or not np.array_equal(pixels, raw):
+            raise ValueError("Guarded mask/apply needs a normalized 8-bit sRGB source")
+        if inspection is not None:
+            scope_check, inventory_hash = recheck.scope(inspection, source, spec)
+        guard, guard_hash = recheck.protection(protect, source, inspection, raw.shape[:2])
+    if inspection is None and (
+        "inspection_sha256" in spec
+        or any("part_ids" in r or "lock_ids" in r or "colour_seed" in r for r in spec["regions"])
+    ):
+        raise ValueError("Use --inspection to apply the requested part constraints")
 
     def mask_for(row):
         if len(row) < 3:
@@ -45,20 +93,34 @@ def make_request(source, review, output, *, layers=None):
             raise ValueError("Layer map size differs from target")
         codes = {n["id"]: n["number"] for n in read(path / "parts.json") if n.get("pixels")}
     allowed = np.zeros(raw.shape[:2], bool)
+    requested = np.zeros_like(allowed)
+    excluded = np.zeros_like(allowed)
+    for exclusion in spec.get("exclude", []):
+        excluded |= mask_for(exclusion)
     for part in spec["regions"]:
         mark = np.zeros_like(allowed)
         for area in part["polygons"]:
             mark |= mask_for(area)
+        requested |= mark
+        if scope_check is not None:
+            mark &= ~excluded
+        if guard is not None:
+            mark &= ~guard
         if owners is not None:
             keys = part.get("owners", [part["id"]])
             if not keys or not all(k in codes for k in keys):
                 raise ValueError("No visible layer for this detail")
             mark &= np.isin(owners, [codes[k] for k in keys])
+        if scope_check is not None:
+            mark = scope_check(mark, part)
+        if "colour_seed" in part:
+            if len(part["part_ids"]) != 1:
+                raise ValueError("One colour seed can select only one visible part")
+            mark = _colour_component(raw, mark, part["colour_seed"])
         if not mark.any():
             raise ValueError("No pixels inside the requested visible layer")
         allowed |= mark
-    for exclusion in spec.get("exclude", []):
-        allowed &= ~mask_for(exclusion)
+    allowed &= ~excluded
     if not spec.get("silhouette", False):
         allowed &= raw[:, :, 3] > 0
     if not allowed.any():
@@ -92,12 +154,17 @@ def make_request(source, review, output, *, layers=None):
     local.resize(size, Image.Resampling.NEAREST).save(output / "mask.png")
     save(output / "marked.png", preview[t:v, l:u])
     req = {
+        "vision_sha256": digest(output / "vision.json"),
+        "inspection_sha256": inventory_hash,
+        "protection_sha256": guard_hash,
         "source_sha256": spec["source_sha256"],
         "size": list(im.size),
         "box": [x, y, r, b],
         "crop": list(clip),
         "scale": factor,
         "description": spec["instruction"],
+        "requested_pixels": int(requested.sum()),
+        "withheld_pixels": int((requested & ~allowed).sum()),
         "pixels": int(allowed.sum()),
         "silhouette": bool(spec.get("silhouette", False)),
         "mask_sha256": digest(output / "allowed.png"),
@@ -108,9 +175,12 @@ def make_request(source, review, output, *, layers=None):
     return req
 
 
-def apply(source, request, repaint, output, correspondences=None):
+def apply(source, request, repaint, output, correspondences=None, *, native_patch=False):
     request = Path(request)
+    request_hash = digest(request / "request.json")
     expected = read(request / "request.json")
+    if expected.get("vision_sha256") and expected["vision_sha256"] != digest(request / "vision.json"):
+        raise ValueError("Changed target description")
     for p, key in [
         (source, "source_sha256"),
         (request / "allowed.png", "mask_sha256"),
@@ -129,11 +199,23 @@ def apply(source, request, repaint, output, correspondences=None):
     local = allowed[t:b, l:r]
     if local.sum() != allowed.sum():
         raise ValueError("The mask escapes its edit context")
-    body = rgba(repaint)
+    if native_patch:
+        from . import colourspace
+
+        if correspondences is not None or expected["silhouette"] or not expected.get("inspection_sha256"):
+            raise ValueError("Native patches require an inspected colour target with no registration")
+        pixels = colourspace.load(repaint).rgba
+        if pixels.dtype != np.uint8 or pixels.shape[:2] != (h, w):
+            raise ValueError("Supply the aligned 8-bit crop at its native size")
+        if (pixels[local, 3] != 255).any() or (src[t:b, l:r, 3][local] != 255).any():
+            raise ValueError("Native replacement needs opaque pixels on both sides")
+        body = Image.fromarray(pixels)
+    else:
+        body = rgba(repaint)
     if abs((body.width / body.height) / (w / h) - 1) > 0.12:
         raise ValueError("The returned crop changed aspect ratio")
     size = tuple(max(1, i * expected["scale"]) for i in (w, h))
-    detailed = body.resize(size, Image.Resampling.LANCZOS)
+    detailed = body if native_patch else body.resize(size, Image.Resampling.LANCZOS)
     if correspondences is not None:
         anchors = read(correspondences)
         if anchors.get("sha256") != digest(repaint):
@@ -149,7 +231,7 @@ def apply(source, request, repaint, output, correspondences=None):
         if (xx * yy - xy * yx).min() < 0.15:
             raise ValueError("Unsafe local registration")
         detailed = Image.fromarray(reshape_rgba(np.asarray(detailed), (gx, gy)))
-    patch = np.asarray(detailed.resize((w, h), Image.Resampling.LANCZOS))
+    patch = np.asarray(detailed if native_patch else detailed.resize((w, h), Image.Resampling.LANCZOS))
     a = src.copy()
     view = a[t:b, l:r]
     weight = np.minimum(1, cv2.distanceTransform(np.uint8(local), cv2.DIST_L2, 5) / 1.6)
@@ -160,8 +242,11 @@ def apply(source, request, repaint, output, correspondences=None):
         n = 3
     else:
         n = 4
-    edited = view[..., :n] * (1 - weight[..., None]) + patch[..., :n] * weight[..., None]
-    view[local, :n] = np.uint8(np.rint(edited[local]))
+    if native_patch:
+        view[local, :3] = patch[local, :3]
+    else:
+        edited = view[..., :n] * (1 - weight[..., None]) + patch[..., :n] * weight[..., None]
+        view[local, :n] = np.uint8(np.rint(edited[local]))
     changed = np.any(src != a, axis=2)
     if changed[~allowed].any():
         raise RuntimeError("Edit escaped its mask")
@@ -171,6 +256,8 @@ def apply(source, request, repaint, output, correspondences=None):
     save(output / "change_mask.png", changed)
     detailed.save(output / "aligned.png")
     result = {
+        "native_patch": native_patch,
+        "request_sha256": request_hash,
         "source_sha256": digest(source),
         "repaint_sha256": digest(repaint),
         "edit_sha256": expected["mask_sha256"],

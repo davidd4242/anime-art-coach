@@ -4,6 +4,8 @@
 
 在 Codex 打开解压后的根目录，让它读本文件和 docs/USAGE.md。模型负责解释操作和核对结果，Python 内核负责渲染。无需为渲染配置图像生成服务。
 
+若任务是读图或指定局部修复，先按[逐项复核指南](../../docs/INSPECTION.md)运行 `inspect`。只读任务到读图和核验为止。局部任务先确认问题与可见范围，检查蒙版，修完用 `recheck` 复核。红发孤立白线专用的 `cycle-streak` 已包含复核。下一处从已接受的结果和新版读图开始，两个步骤都传入 `--protect 上一轮复核目录`。不满意就退回修改前版本，不重复加工失败候选。
+
 1. 确认用户给的是源图还是历史成品。只把原图交给渲染器。
 2. 用当前解释器安装 requirements.txt。先运行 `python adapters/codex/run.py examples/momo.png runs/codex-first`。给新文件夹，保留源文件。
 3. 打开 pass-1/result.png，看与原图同高的全身对照。观察脸部外缘、发束和衣料内线的强弱，检查浅色图标和交叠阴影。

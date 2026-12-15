@@ -210,7 +210,11 @@ def materials(labels):
 
 
 def observe(path, models):
-    master = rgba(path)
+    return observe_master(path, models, rgba(path))
+
+
+def observe_master(path, models, master):
+    """Measure an already oriented analysis image bound to the file at path."""
     raw, rgb, bg = plate_of(master)
     h, w = raw.shape[:2]
     vis = raw[:, :, 3] >= 64

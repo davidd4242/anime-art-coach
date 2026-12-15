@@ -8,6 +8,8 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 ## Character and rendering studies
 
+[Round 15 · Inspection and local review](docs/INSPECTION.en.md) covers read-only analysis, point queries, visible-part constraints, cumulative protection and post-edit checks. A confirmed isolated streak on red hair can run through one complete cycle. Other repairs can supply an aligned local patch.
+
 [Round 14 validation and next steps](docs/NEXT.md#next-steps)
 
 Use a fixed colour card and sampled HEX references across edits. Automatic calibration checks midtones across materials to distinguish colour casts from saturation shifts. For cel shading, render a shared 16, 32 or 64 colour palette and a detail edition. Add `--cel-mode adaptive` to check for new seams near ornaments and sheer cloth. See [Colour calibration in Codex](docs/CALIBRATION.en.md) for usage, batch processing and checks.
