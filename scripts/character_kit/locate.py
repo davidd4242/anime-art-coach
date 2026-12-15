@@ -236,6 +236,7 @@ def _spec(view, record, item, row, *, confirm_light):
             not confirm_light
             or item.stroke["decision"] != "suspect"
             or item.stroke["partial"]
+            or item.stroke.get("additional_base_pixels", 0)
             or item.stroke["family"] != "hair"
             or not item.stroke["single_part"]
         ):

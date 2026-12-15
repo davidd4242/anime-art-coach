@@ -44,9 +44,39 @@ def warnings(rows):
     return {name: summary(rows, name) for name in ("old_review", "scale", "any_cue", "priority")}
 
 
+def contact_hints(view, geometry, evidence, grid):
+    """Evaluate optional orders only on unresolved contacts; never replace an observed order."""
+    hints = {r["id"]: r for r in evidence["structure"]["suggested_contacts"]}
+    original = geometry["contacts"]
+    extended = []
+    for row in original:
+        note = hints.get(row["id"])
+        if note is not None:
+            if row["front"] is not None or set(row["parts"]) != {note["front"], note["back"]}:
+                raise ValueError("A review suggestion attempted to overwrite a resolved contact")
+            row = dict(row, front=note["front"], back=note["back"], state="attachment")
+        extended.append(row)
+    scale = np.asarray(view.size) / grid["grid"]
+    delta = Counter()
+    for item in grid["checks"].get("order", []):
+        pair = [
+            score_inspection._which_order(
+                view["part_id"], view["material"], records, item, scale, view.size[1]
+            )
+            for records in (original, extended)
+        ]
+        if pair[0] != pair[1]:
+            if pair[0] != "unknown":
+                raise ValueError("Resolved order changed during scoring")
+            delta["matched" if pair[1] == "attachment" else "opposed"] += 1
+    return {"suggestions": len(hints), "matched": delta["matched"], "opposed": delta["opposed"]}
+
+
 def _sample(view, evidence, x, y, expected, actual, domain):
     field, bit = ("owner_alert", 1) if domain == "material" else ("paint_alert", 2)
     cue = int(evidence[field][y, x])
+    if domain == "paint" and "contrast_alert" in evidence:
+        cue |= int(evidence["contrast_alert"][y, x]) << 8
     return {
         "xy": [int(x), int(y)],
         "expected": expected,
@@ -93,6 +123,7 @@ def score(view, review, grid, native):
         "source_sha256": view.source_hash,
         "inspection_sha256": view.stamp,
         "grid": legacy["summary"],
+        "supplemental_order": contact_hints(view, geometry, review, grid),
         "visual_folds": folds,
         "exact": strict["overall"],
         "parts": legacy["material"],

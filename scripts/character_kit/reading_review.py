@@ -16,19 +16,23 @@ from . import (
     mark_intent,
     paint_native,
     paint_stability,
+    reading_context,
     structure_review,
 )
 from . import reading_paint as paint
 from . import visible_parts as parts
 from .observe import digest, read, save, write
 
-VERSION = "reading-review-1"
+VERSION = "reading-review-2"
 MATERIAL_FLAGS = {
     1: "original_owner_warning",
     2: "different_owner_at_half_scale",
     4: "small_in_large_surface",
     8: "junction_of_materials",
     16: "possible_hair_in_trim",
+    32: "lower_limb_palette_conflict",
+    64: "trim_blends_into_garment",
+    128: "narrow_owner_near_hair",
 }
 PAINT_FLAGS = {
     1: "unresolved_pigment",
@@ -43,6 +47,7 @@ PAINT_FLAGS = {
 FILES = (
     "owner_alert.png",
     "paint_alert.png",
+    "contrast_alert.png",
     "priority.png",
     "decision.png",
     "intent_reason.png",
@@ -213,6 +218,8 @@ def analyse(view, half=None):
     owner = owner_alerts(view["material"], view["review"], None if half is None else half["material"])
     pigments = paint_alerts(view, view.width, None if half is None else half["paint"])
     pigments |= _appearance(view)
+    context, contrast = reading_context.evidence(view, read(view.folder / "landmarks.json"), _project)
+    owner |= context
     structure = read(view.folder / "structure.json")
     reasons, ids, strokes = mark_intent.analyse(
         view.raw, view, view.width, (owner & 16) != 0, contacts=structure["hair_contacts"]
@@ -221,14 +228,17 @@ def analyse(view, half=None):
     # Junctions and isolated small details have many true positives as well
     # as false alarms. Keep weak evidence inspectable without treating every
     # legitimate ornament or antialiased edge as a top priority.
-    material_risk = ((owner & 3) != 0) | ((owner & 12) == 8) | (((owner & 16) != 0) & ((pigments & 16) != 0))
+    material_risk = ((owner & 35) != 0) | ((owner & 12) == 8) | (((owner & 16) != 0) & ((pigments & 16) != 0))
     mark = (view["paint"] == paint.HIGHLIGHT) | (view["paint"] == paint.LINE)
     paint_risk = ((pigments & (1 | 8 | 16 | 32 | 64 | 128)) != 0) | (
         ((pigments & 2) != 0) & (~mark | ((pigments & 4) != 0))
     )
+    paint_risk |= (contrast & 9) != 0
+    paint_risk |= ((contrast & 2) != 0) & ((view["feature_id"] > 0) | (view["material"] == parts.TRIM))
     return {
         "owner_alert": owner,
         "paint_alert": pigments,
+        "contrast_alert": contrast,
         "priority": np.uint8(material_risk) + np.uint8(paint_risk) * 2,
         "intent_reason": reasons,
         "decision": mark_intent.CHOICES[reasons],
@@ -300,6 +310,7 @@ def facts(view, result, x, y):
         "paint_reason": paint_native.REASONS[view["paint_evidence"][y, x]],
         "owner_alerts": flags(result["owner_alert"][y, x], MATERIAL_FLAGS),
         "paint_alerts": flags(result["paint_alert"][y, x], PAINT_FLAGS),
+        "contrast_alerts": flags(result["contrast_alert"][y, x], reading_context.ALERTS),
         "priority": flags(result["priority"][y, x], {1: "material", 2: "paint"}),
         "decision": mark_intent.DECISIONS[result["decision"][y, x]],
         "cue": mark_intent.REASONS[result["intent_reason"][y, x]],
@@ -322,6 +333,7 @@ def _summary(view, result):
         "priority_paint": int(np.count_nonzero(result["priority"] & 2)),
         "owner_reasons": counts("owner_alert", MATERIAL_FLAGS),
         "paint_reasons": counts("paint_alert", PAINT_FLAGS),
+        "contrast_reasons": counts("contrast_alert", reading_context.ALERTS),
         "decisions": dict(zip(mark_intent.DECISIONS, count.tolist(), strict=True)),
         "isolated_components": len(result["strokes"]),
         "suspect_components": sum(r["decision"] == "suspect" for r in result["strokes"]),
@@ -378,6 +390,7 @@ def run(source, atlas, output, models, *, points=(), cached=None, structure_cach
             "structure_checks": half["structure"]["counts"],
             "owner_bits": MATERIAL_FLAGS,
             "paint_bits": PAINT_FLAGS,
+            "contrast_bits": reading_context.ALERTS,
             "decisions": mark_intent.DECISIONS,
             "intent_reasons": mark_intent.REASONS,
             "counts": _summary(view, result),
@@ -414,6 +427,7 @@ def load_review(view, folder):
         for key in (
             "owner_alert",
             "paint_alert",
+            "contrast_alert",
             "priority",
             "intent_reason",
             "decision",

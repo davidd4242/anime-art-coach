@@ -11,6 +11,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from character_kit import mark_intent as mi
 from character_kit import paint_native as pn
+from character_kit import reading_context
 from character_kit import reading_paint as paint
 from character_kit import reading_review as review
 from character_kit import visible_parts as vp
@@ -66,6 +67,40 @@ class Intent(unittest.TestCase):
         self.assertTrue(row["detached"])
         self.assertEqual(row["pixels"], 90)
         self.assertNotIn("allowed", row)
+
+    def test_coherent_ramp_has_a_separate_residual(self):
+        self.raw[30:60, 60:63, 1] = np.arange(222, 252, dtype="u1")[:, None]
+        row = self.study()
+        self.assertGreater(row["colour_spread"], 5)
+        self.assertLess(row["longitudinal_scatter"], 1)
+        self.assertEqual(row["decision"], "suspect")
+
+    def test_partly_missed_component_is_measured_as_a_whole(self):
+        sl = np.s_[30:34, 60:63]
+        self.fields["paint"][sl] = paint.BASE
+        self.fields["paint_evidence"][sl] = pn.FLAT
+        row = self.study()
+        self.assertEqual(row["additional_base_pixels"], 12)
+        self.assertEqual(row["pixels"], 90)
+
+    def test_continuous_white_lock_is_not_a_closed_stroke(self):
+        self.raw[:34, 60:63, :3] = 255
+        self.fields["paint"][:] = paint.BASE
+        self.fields["paint_evidence"][:] = pn.FLAT
+        self.assertFalse(mi._embedded(self.raw, self.fields, 1).any())
+
+    def test_true_taper_and_side_exposure(self):
+        self.raw[:] = [214, 70, 90, 255]
+        self.fields["paint_evidence"][:] = pn.FLAT
+        self.fields["paint"][:] = paint.BASE
+        for y in range(26, 74):
+            u = round(2 * np.sin(np.pi * (y - 26) / 47) ** 2)
+            region = np.s_[y, 61 - u : 62 + u]
+            self.fields["paint_evidence"][region] = pn.ISOLATED
+            self.fields["paint"][region] = paint.UNCERTAIN
+            self.raw[region] = [248, 247, 236, 255]
+        self.sl = self.fields["paint_evidence"] == pn.ISOLATED
+        self.assertNotEqual(self.study()["decision"], "suspect")
 
     def test_parallel_dabs_are_not_several_defects(self):
         bright(self.raw, self.fields, 46)
@@ -137,6 +172,24 @@ class Intent(unittest.TestCase):
 
 
 class Warnings(unittest.TestCase):
+    def test_independent_dark_patch_needs_shared_owner(self):
+        raw, planes = plate()
+        raw[43:52, 55:64, :3] = [100, 10, 20]
+        m = reading_context.contrast(raw, planes["paint"], planes["part_id"], planes["lock_id"])
+        self.assertTrue(m[47, 59] & 1)
+        planes["part_id"][43:52, 55:64] = 2
+        m = reading_context.contrast(raw, planes["paint"], planes["part_id"], planes["lock_id"])
+        self.assertFalse(m[47, 59] & 1)
+
+    def test_a_hidden_knee_cannot_mark_an_entire_lower_limb(self):
+        joints = {
+            "left_knee": {"xy": [15, 42], "state": "occluded"},
+            "left_ankle": {"xy": [20, 70], "state": "projected"},
+        }
+        self.assertFalse(reading_context._lower_limbs((96, 120), joints, 1.0).any())
+        joints["left_knee"]["state"] = "projected"
+        self.assertTrue(reading_context._lower_limbs((96, 120), joints, 1.0)[50, 17])
+
     def test_projection_of_odd_dimensions(self):
         small = np.arange(4 * 7).reshape((4, 7))
         out = review._project(small, (9, 15))

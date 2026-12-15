@@ -3,6 +3,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -12,6 +13,38 @@ from character_kit import structure_review as sr
 
 
 class StructureReview(unittest.TestCase):
+    @patch.object(
+        sr,
+        "read",
+        return_value=[
+            {"id": 7, "box": [0, 0, 70, 55], "pixels": 3000},
+            {"id": 8, "box": [14, 53, 68, 158], "pixels": 4500},
+        ],
+    )
+    def test_an_attachment_is_a_hypothesis_only_at_the_observed_edge(self, _read):
+        contact = {
+            "id": 1,
+            "front": None,
+            "parts": [7, 8],
+            "families": ["cloth", "leg"],
+            "box": [14, 52, 55, 56],
+            "banks": [[40, 52], [40, 53]],
+            "junction_votes": [0, 0],
+            "depth_differences": [None, None],
+            "grid": "A1.d3",
+            "cue": "insufficient_support",
+        }
+
+        def guess(row, second=None):
+            return sr.local_hypotheses(Path("."), {"contacts": [row]}, {}, [{"other_front": second}])
+
+        self.assertEqual(guess(contact)[0]["front_family"], "cloth")
+        self.assertIsNone(contact["front"])
+        self.assertFalse(guess(contact, "leg"))
+        self.assertFalse(guess(dict(contact, front=8)))
+        self.assertFalse(guess(dict(contact, banks=[[40, 101], [40, 102]])))
+        self.assertFalse(guess(dict(contact, cue="conflicting_cues")))
+
     def setUp(self):
         self.row = {
             "id": 4,

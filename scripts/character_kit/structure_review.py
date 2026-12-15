@@ -49,6 +49,114 @@ def contacts(original, smaller, scale, radius):
         }
 
 
+def local_hypotheses(folder, geometry, face, comparisons):
+    """Offer local attachment hypotheses only where the native order abstained.
+
+    A visible endpoint and a boundary spanning the same appendage are
+    stronger evidence than the generic fact that clothing can cover skin.
+    Keep disagreements and inlays explicit. These rows never modify the
+    original contact table, paint masks, ownership or repair constraints.
+    """
+    parts = {row["id"]: row for row in read(folder / "parts.json")}
+    output = []
+    attachments = defaultdict(list)
+    for seam in geometry["contacts"]:
+        if seam["cue"] in ("depth_consensus", "narrow_depth_step", "continuous_contour"):
+            attachments[tuple(sorted(seam["parts"]))].append(seam)
+    for seam, check in zip(geometry["contacts"], comparisons, strict=True):
+        if seam["front"] is not None or seam["cue"] == "conflicting_cues":
+            continue
+        families = seam["families"]
+        if len(set(families)) < 2 or "unknown" in families:
+            continue
+        ids = dict(zip(families, seam["parts"], strict=True))
+        l, t, r, b = seam["box"]
+        x, y = np.mean(seam["banks"], axis=0)
+        votes = seam["junction_votes"]
+        proposals = []
+        rules = []
+
+        def add(name, rule, proposals=proposals, rules=rules):
+            proposals.append(name)
+            rules.append(rule)
+
+        inlay = seam["cue"] == "possible_inlay"
+        if check["other_front"] is not None and not inlay:
+            add(check["other_front"], "second_scale_seam")
+        if max(votes) >= 2 and max(votes) >= 4 * min(votes) and not inlay:
+            add(families[int(np.argmax(votes))], "uninterrupted_contour")
+        if "trim" in ids:
+            host = next(name for name in families if name != "trim")
+            detail = parts[ids["trim"]]
+            support = parts[ids[host]]
+            u, v, j, k = detail["box"]
+            a, c, d, e = support["box"]
+            overlap = max(0, min(d, j) - max(a, u)) * max(0, min(e, k) - max(c, v))
+            if inlay:
+                # A repeated border of the same short attachment can turn back
+                # on itself. Do not propagate a remote ordering along a large sash.
+                radius = min(0.75 * np.hypot(j - u, k - v), 1.65 * np.sqrt(detail["pixels"]))
+                witnesses = [
+                    s
+                    for s in attachments[tuple(sorted(seam["parts"]))]
+                    if np.linalg.norm(np.mean(s["banks"], axis=0) - [x, y]) <= radius
+                ]
+                if (
+                    len(witnesses) >= 2
+                    and all(s["front"] == ids["trim"] for s in witnesses)
+                    and check["other_front"] in (None, "trim")
+                ):
+                    add("trim", "repeated_attachment_border")
+            if (
+                seam["cue"] != "possible_inlay"
+                and detail["pixels"] < 0.24 * support["pixels"]
+                and overlap > 0.55 * (j - u) * (k - v)
+                and seam["samples"] >= 0.28 * np.sqrt(detail["pixels"])
+            ):
+                add("trim", "enclosed_trim")
+        if set(families) == {"face", "hair"} and face.get("eyes"):
+            eyelid = max(eye["box"][3] for eye in face["eyes"])
+            eyes = [eye["box"] for eye in face["eyes"]]
+            bounds = parts[ids["hair"]]["box"]
+            if y <= eyelid and min(e[0] for e in eyes) <= x <= max(e[2] for e in eyes) and bounds[1] < y:
+                add("hair", "fringe_inside_face")
+        if "leg" in ids and ("cloth" in ids or "shoe" in ids):
+            layer = "cloth" if "cloth" in ids else "shoe"
+            x0, top, x1, bottom = parts[ids["leg"]]["box"]
+            segment_width = max(1, x1 - x0)
+            reach = max(2, 0.14 * min(segment_width, (bottom - top)))
+            start = abs(y - top) if layer == "cloth" else abs(y - bottom)
+            surface = parts[ids[layer]]["box"]
+            spans = surface[1] < y - reach if layer == "cloth" else surface[3] > y + reach
+            if (
+                spans
+                and (r - l) > 0.65 * (b - t)
+                and r - l > min(0.16 * segment_width, 1.8 * reach)
+                and start <= reach
+            ):
+                add(layer, "transverse_clothing_edge")
+        if not proposals or len(set(proposals)) > 1:
+            continue
+        lead = proposals[0]
+        differences = [v for v in seam["depth_differences"] if v is not None]
+        opposed = [v for v in differences if (v if lead == families[0] else -v) < -0.03]
+        if opposed and (len(opposed) > 1 or not any(t == "uninterrupted_contour" for t in rules)):
+            continue
+        front = ids[lead]
+        output.append(
+            {
+                "id": seam["id"],
+                "front": front,
+                "back": next(i for i in seam["parts"] if i != front),
+                "front_family": lead,
+                "evidence": rules,
+                "grid": seam["grid"],
+                "state": "review_only",
+            }
+        )
+    return output
+
+
 def _segments(rows, scale, tracks):
     for item in rows:
         coords = item["axis"] if tracks else [item["start"], item["end"]]
@@ -126,8 +234,10 @@ def compare(native, other, scale, height):
     checks["order"] = list(contacts(primary["contacts"], lower["contacts"], scale, 0.012 * height))
     checks["tracks"] = list(axes(primary["tracks"], lower["tracks"], scale, 0.01 * height, tracks=True))
     checks["fold_edges"] = list(axes(primary["folds"], lower["folds"], scale, 0.012 * height, tracks=False))
+    alternatives = local_hypotheses(native, primary, a["face"], checks["order"])
     return {
         "items": checks,
+        "suggested_contacts": alternatives,
         "counts": {k: dict(Counter(r["status"] for r in v)) for k, v in checks.items()},
         "scope": "Local support on two scales, before mechanics. No override of the original.",
     }

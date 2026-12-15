@@ -61,6 +61,10 @@ def _profile(mask, rgb, families, locks, owner, protected, stroke, ink, width):
     local = np.median(rgb[mask, :3], axis=0)
     fill = rgb[mask, :3].astype("f")
     flatness = float(np.percentile(np.linalg.norm(fill - local, axis=1), 90))
+    # A low-amplitude drift along the stroke can be coherent despite an
+    # appreciable end-to-end RGB difference. A colour jump is not such a ramp.
+    fit = fill.mean(0) + proj[:, None] * (np.einsum("i,ij->j", proj, fill) / max(1e-8, np.sum(proj**2)))
+    scatter = float(np.percentile(np.linalg.norm(fill - fit, axis=1), 90))
     core = int(np.bincount(owner[mask]).argmax())
     # Evaluate both flanks. A bright border on only one dark bank is not a scar.
     sides = []
@@ -84,8 +88,27 @@ def _profile(mask, rgb, families, locks, owner, protected, stroke, ink, width):
     family = int(np.bincount(families[mask]).argmax())
     supported = one_part and family == vp.HAIR and not np.any(locks[mask] == 0)
     solid = bool(np.all(rgb[mask, 3] == 255))
+    # Inspect longitudinal cut-offs separately from the lateral banks. A
+    # feathered tip or a continuing highlight fails this stronger test.
+    end_jumps = []
+    for sign in (-1, 1):
+        outer = sign * proj >= np.max(sign * proj) - max(1, radius)
+        coords = np.rint(line[outer] + sign * basis * (radius + 2)).astype(int)
+        px, py = coords.T
+        if np.any((px < 0) | (py < 0) | (px >= mask.shape[1]) | (py >= mask.shape[0])):
+            break
+        if np.any((owner[py, px] != core) | ink[py, px] | stroke[py, px] | (rgb[py, px, 3] != 255)):
+            break
+        end_jumps.append(
+            float(np.linalg.norm(np.median(fill[outer], axis=0) - np.median(rgb[py, px, :3], axis=0)))
+        )
+    ends = min(end_jumps) if len(end_jumps) == 2 else 0.0
+    strong_ends = ends > 45 and bank_jump is not None and ends >= 0.65 * bank_jump
     detached = bool(
-        adjacent.any() and np.mean(owner[adjacent] == core) >= 0.94 and not touching and nearby == 0
+        adjacent.any()
+        and np.mean(owner[adjacent] == core) >= 0.94
+        and not touching
+        and (nearby == 0 or (strong_ends and not np.any(adjacent & stroke)))
     )
     suspect = (
         supported
@@ -94,7 +117,7 @@ def _profile(mask, rgb, families, locks, owner, protected, stroke, ink, width):
         and len(track_ids) <= 2
         and aspect >= 3.4
         and length >= max(7, 6 * width)
-        and flatness < 5.0
+        and (flatness < 5 or (strong_ends and flatness < 15 and scatter < 6.5))
         and taper >= 0.61
         and bank_gap is not None
         and bank_gap < 26
@@ -113,6 +136,8 @@ def _profile(mask, rgb, families, locks, owner, protected, stroke, ink, width):
         "aspect": round(aspect, 2),
         "median_rgb": np.rint(local).astype(int).tolist(),
         "colour_spread": round(flatness, 2),
+        "longitudinal_scatter": round(scatter, 2),
+        "weaker_end_contrast": round(ends, 2),
         "end_width_ratio": round(taper, 3),
         "nearby_light_pixels": nearby,
         "touches_detail": touching,
@@ -225,7 +250,8 @@ def _embedded(raw, planes, width):
             continue
         sl = np.s_[y - 1 : y + b + 1, x - 1 : x + a + 1]
         m = cc[sl] == idx
-        if not np.all(painted[sl][m] == paint.BASE):
+        original = planes["paint_evidence"][sl][m] == pn.ISOLATED
+        if not np.all(original | (painted[sl][m] == paint.BASE)) or original.all():
             continue
         body = planes["part_id"][sl]
         key = body[m][0]
@@ -300,7 +326,10 @@ def analyse(raw, planes, width, contextual, *, contacts=()):
         else:
             reason = 8
         if np.any(embedded[sl][mask]):
-            reason = 15
+            extent = int(np.count_nonzero(tags[sl][mask] != pn.ISOLATED))
+            record["additional_base_pixels"] = extent
+            if extent > count * 0.35:
+                reason = 15
         if np.any(protected[sl][mask]):
             reason = 5 if np.any(eye[sl][mask]) else 6
         reasons[sl][mask] = reason
