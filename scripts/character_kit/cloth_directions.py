@@ -93,31 +93,45 @@ def visual_field(lab, ids, depth):
     return evidence
 
 
-def combine(visible, physics):
-    """Mechanics may reinforce a weak visible mark, never fabricate an edge."""
-    v = visible[:, :, :2]
-    m = physics[:, :, :2]
-    evidence = visible[:, :, 2]
-    quality = physics[:, :, 2]
-    alignment = np.sum(v * m, axis=2)
-    allowed = (evidence > 0.025) & (quality > 0.2) & (alignment > 0.0)
-    gain = np.where(allowed, quality * (1 - evidence) * np.sqrt(np.maximum(alignment, 0)), 0)
-    weight = 0.35 * gain
-    u = v * (1 - weight[:, :, None]) + m * weight[:, :, None]
-    fused = np.zeros_like(visible)
-    fused[:, :, :2] = u / np.maximum(1e-6, np.linalg.norm(u, axis=2, keepdims=True))
-    fused[:, :, 2] = np.minimum(1, evidence * (1 + 0.75 * gain))
-    return fused, weight
+def corroborate(candidates, physics, size):
+    """Filter existing residuals. Never create, rotate, rerank or drop primary strokes."""
+    supported = []
+    scale = np.array(physics.shape[1::-1]) / size
+    for row in candidates:
+        ends = (np.array([row["start"], row["end"]]) + 0.5) * scale - 0.5
+        dx, dy = ends[1] - ends[0]
+        length2 = dx * dx + dy * dy
+        if length2 <= 1e-9:
+            continue
+        line = np.array([dx * dx - dy * dy, 2 * dx * dy]) / length2
+        points = np.rint(np.linspace(*ends, 11)).astype(int)
+        x, y = np.clip(points, [0, 0], np.array(physics.shape[1::-1]) - 1).T
+        evidence = physics[y, x]
+        reliable = evidence[:, 2] > 0.2
+        if reliable.sum() < 7:
+            continue
+        angles = 0.5 * np.rad2deg(np.arccos(np.clip(evidence[reliable, :2] @ line, -1, 1)))
+        if np.median(angles) > 22.5 or np.percentile(angles, 90) > 35:
+            continue
+        supported.append(
+            {
+                "visual_id": row["visual_id"],
+                "agreeing_samples": int(np.count_nonzero(angles <= 35)),
+                "median_axis_gap_deg": round(float(np.median(angles)), 2),
+                "review_only": True,
+            }
+        )
+    return supported
 
 
-def segments(field, lab, ids, depth, *, weights=None, original=None):
+def segments(field, lab, ids, depth, *, weak=False):
     """Fit segments around directional responses with same-panel cross sections."""
     size = max(ids.shape)
     unit = size / 1000
     q = field[:, :, 2]
     r = max(2, round(unit * 3))
     # Keep local responses, including weak long shadows in near-white fabric.
-    peaks = (q > 0.085) & (cv2.dilate(q, np.ones((r * 2 + 1, r * 2 + 1), "u1")) == q)
+    peaks = (q > (0.043 if weak else 0.085)) & (cv2.dilate(q, np.ones((r * 2 + 1, r * 2 + 1), "u1")) == q)
     y, x = np.nonzero(peaks)
     if not len(x):
         return []
@@ -136,7 +150,7 @@ def segments(field, lab, ids, depth, *, weights=None, original=None):
     positions, valid = addresses(samples)
     same = valid & (ids[positions] == ids[y, x, None])
     direction = np.sum(field[positions][:, :, :2] * field[y, x, None, :2], axis=2)
-    supported = (direction > 0.35) & (q[positions] > 0.032)
+    supported = (direction > 0.35) & (q[positions] > (0.019 if weak else 0.032))
     valid = same & supported
     best = np.zeros(len(y))
     left = np.zeros(len(y), int)
@@ -168,7 +182,9 @@ def segments(field, lab, ids, depth, *, weights=None, original=None):
         a_count = np.cumprod(near[:, 12::-1], axis=1).sum(1)
         b_count = np.cumprod(near[:, 12:], axis=1).sum(1)
         total = a_count + b_count - 1
-        w = np.where((total >= 9) & (np.minimum(a_count, b_count) >= 3), total * q[y, x], 0.0)
+        w = np.where(
+            (total >= (6 if weak else 9)) & (np.minimum(a_count, b_count) >= 3), total * q[y, x], 0.0
+        )
         update = w > best
         best[update] = w[update]
         left[update] = 13 - a_count[update]
@@ -188,10 +204,68 @@ def segments(field, lab, ids, depth, *, weights=None, original=None):
                 "start": start.tolist(),
                 "end": end.tolist(),
                 "at": [int(x[i]), int(y[i])],
-                "visual_strength": round(
-                    float((original if original is not None else field)[y[i], x[i], 2]), 4
-                ),
-                "mechanical_weight": round(float(weights[y[i], x[i]]), 4) if weights is not None else 0.0,
+                "visual_strength": round(float(q[y[i], x[i]]), 4),
             }
         )
     return out
+
+
+def repeated_ribs(light, ids, xy, unit):
+    """Veto weak hints on approximately periodic ribbing.
+
+    Three evenly spaced tonal minima must persist over three consecutive
+    orientations. A single edge or a coincidental trio is insufficient.
+    """
+    from scipy.signal import find_peaks
+
+    h, w = light.shape
+    x, y = np.rint(xy).astype(int)
+    if not (0 <= x < w and 0 <= y < h) or not ids[y, x]:
+        return False
+    votes = np.zeros(18, bool)
+    for i, angle in enumerate(np.deg2rad(np.arange(-80, 100, 10))):
+        across = np.array([np.cos(angle), np.sin(angle)])
+        along = np.array([-across[1], across[0]])
+        delta = np.arange(-27, 28, dtype="f") * unit
+        pts = np.float32(xy + delta[None, :, None] * across + np.arange(-4, 5)[:, None, None] * unit * along)
+        inside = cv2.remap(ids, pts, None, cv2.INTER_NEAREST) == ids[y, x]
+        if np.mean(inside) < 0.9 or not inside[:, 24:31].all():
+            continue
+        samples = cv2.remap(light, pts, None, cv2.INTER_LINEAR)
+        profile = samples.mean(0)
+        signal = cv2.GaussianBlur(profile[None], (9, 1), 2)[0] - profile
+        peaks, _ = find_peaks(signal, prominence=0.45, height=0.16, distance=3)
+        for centre in peaks[abs(peaks - 27) <= 3]:
+            for left in peaks[peaks < centre - 4]:
+                gap = centre - left
+                if gap > 18:
+                    continue
+                for right in peaks[np.abs(peaks - centre - gap) <= max(1, 0.18 * gap)]:
+                    if not inside[:, left : right + 1].all():
+                        continue
+                    amplitude = signal[[left, centre, right]]
+                    if amplitude.min() < 0.20 * amplitude.max() or amplitude.max() > 4:
+                        continue
+                    votes[i] = True
+    return bool(np.any(votes & np.roll(votes, 1) & np.roll(votes, -1)))
+
+
+def visual_vetoes(rows, material, review, lab, ids):
+    """Leave hand shadows, decorative contacts and repeated ribbing to visual review."""
+    from . import visible_parts as vp
+
+    blocked = {}
+    radius = max(2, round(max(material.shape) * 0.0035))
+    scale = np.array(ids.shape[1::-1]) / material.shape[1::-1]
+    light = np.ascontiguousarray(lab[:, :, 0])
+    for row in rows:
+        x, y = row["at"]
+        key = row["visual_id"]
+        area = material[max(0, y - radius) : y + radius + 1, max(0, x - radius) : x + radius + 1]
+        if review[y, x] or material[y, x] != vp.CLOTH:
+            blocked[str(key)] = "uncertain_surface"
+        elif np.isin(area, [vp.ARM, vp.FACE, vp.LEG, vp.HAIR, vp.EXTRA, vp.TRIM]).any():
+            blocked[str(key)] = "near_occluder"
+        elif repeated_ribs(light, ids, (np.array([x, y]) + 0.5) * scale - 0.5, max(ids.shape) / 1000):
+            blocked[str(key)] = "repeated_texture"
+    return blocked

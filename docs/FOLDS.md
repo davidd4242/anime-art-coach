@@ -2,6 +2,8 @@
 
 [逐项读图与回贴](INSPECTION.md) · [English](#projected-fabric-directions)
 
+**先固定原图线条和明暗预测。力学只负责在视觉留下的弱线中提出额外建议，不改主线的端点、条数和排序。**
+
 这个工具只生成判断依据。单幅立绘没有布料的静止形状、质量、真实材料参数和时间信息。支点、加速度与受力方向都是假设。看见的明暗边、计算出的方向和最终候选分别保存。它们都不授权改图。
 
 ## 运行
@@ -26,8 +28,9 @@ python scripts/character.py verify-inspection examples/momo.png runs/read-with-f
 | 文件 | 读法 |
 | --- | --- |
 | `supports.png` | 深色圆点是约束位置，橙点为弯折挤压，紫红点为手部牵拉。短线表示受力下可能的褶脊方向。空白可能表示缺少布片、支撑或稳定方向 |
-| `directions.png` | 灰线为通过原尺寸检查的已有线段，紫线为明暗补充候选，绿线为直接采用力学权重的补充候选 |
-| `folds.json` | 每片衣料的支撑来源、稳定单元数、相对平衡残差、假设加速度与有效载荷。最终线段取 `base` 和 `trials.selected.additional`。候选可重叠，段数不等于真实褶皱数量 |
+| `primary.json`、`directions.png` | 先于载荷计算完成。灰色是通过原尺寸归属检查的已有线段，紫色是从明暗预测的主线。数据另列未达主线要求的弱线 |
+| `suggestions.png` | 单独显示有力学支持的弱线。没有合适建议时保留空白标注层，不能据此否定已有线条 |
+| `folds.json` | 每片衣料的支撑来源、稳定单元数、相对平衡残差、假设加速度与有效载荷。主线为 `base` 和 `visual`，按原顺序保留。另从 `trials.selected.suggestions` 读取指向 `weak` 的编号，编号从 1 开始。`visual_vetoes` 记录被视觉排除的弱线。候选段数不代表真实褶皱数量 |
 | `field.npz` | `vertices` 是各三角形三个原图顶点，`panel_id` 为衣片编号。`axis2` 是双角表示，`quality` 和 `spread_deg` 是稳定性指标。`strain_min/max` 是虚拟载荷产生的主应变，不能解释成真实布料的测量结果 |
 
 ## 使用的力学近似
@@ -38,7 +41,8 @@ python scripts/character.py verify-inspection examples/momo.png runs/read-with-f
 4. 肩、肘、腕均有直接投影时，用 $c=1-\|S-W\|/(\|S-E\|+\|E-W\|)$ 估计相对缩短量。沿内弯两侧布料节点施加一对等大反向拉近力，相对大小取 $\min(0.65,1.35c)$。前臂延伸方向、手部与布料接触和外侧位置都满足条件时，再施加相对大小 0.36 的牵拉。两者都是按该片总重归一化的经验项，透视缩短可能导致误判。
 5. 按小变形平面应力求 $Ku=f$，$K=\sum_e A_e B_e^T D B_e$，其中 $B_e$ 是常应变三角形的位移梯度矩阵。各向同性材料采用 $D=E/(1-\nu^2)\begin{bmatrix}1&\nu&0\\\nu&1&0\\0&0&(1-\nu)/2\end{bmatrix}$。泊松比设为 0.30，弹性模量和厚度取 1。顶点坐标按图像长边归一化，合力再统一乘 0.01。单位只服务于方向估计。没有足够独立约束、方程奇异或自由节点相对残差超过 $10^{-6}$ 时不给方向。
 6. 计算 $\varepsilon=(\nabla u+\nabla u^T)/2$。主压缩来自最小特征值对应的轴，褶脊候选与它垂直。这个方向关系参考 [Gillette 等人的布料褶皱研究](https://diglib.eg.org/items/b49d82b6-969d-4928-9f0c-77822f573bd3)。文献处理动态三维网格，此处只做投影到图像平面的准静态试验。旋转重力方向 ±15°、改变局部载荷 ±50%，非零加速度另做 ±35% 扰动。没有压缩、接近各向同性、方向偏转超过 30° 或稳定性指标不超过 0.2 的单元不参与融合。
-7. 从 Lab 明度梯度的局部结构张量估计明暗切线。用 $v=(\cos 2\theta,\sin 2\theta)$ 表示无首尾的方向，避免 0° 和 180° 被平均成 90°。只有局部视觉对比足够且物理方向与视觉方向相差小于 45° 时才加权，力学权重上限为 0.35。每条补充候选还要通过同一布片两侧的明暗、颜色、深度和原尺寸归属检查。没有明暗证据时不凭模型制造褶线。
+7. 先从 Lab 明度梯度的局部结构张量取切线，并据同布片两侧的色差、深度、边缘连续性和对比筛选线段。按原图索引复查整条线，冻结主线。另用较低的视觉门槛提取已有明暗起伏但支持较弱的残余线段。原有描线、主线邻域、遮挡边、部位不明和重复纹理可否决补充建议。
+8. 用 $v=(\cos 2\theta,\sin 2\theta)$ 表示无首尾的方向，避免 0° 和 180° 被平均成 90°。只在弱线的 11 个采样位置中至少 7 个获得稳定力学支持时核对方向。轴向夹角的中位数须不超过 22.5°，第 90 百分位须不超过 35°。通过后只记录已有弱线的编号和支持证据。绝不按力学结果新画线、改变视觉线角度或重排候选。复核时完全不传载荷，重新计算原图视觉记录并逐条比对。
 
 ## 可复核的比较
 
@@ -47,10 +51,10 @@ python tests/score_folds.py examples/momo.png runs/read runs/folds tests/inspect
 python tests/benchmark_inspection.py examples/momo.png runs/read-with-folds tests/inspection_samples/momo-checks.json runs/sizes.json --fold-probes tests/inspection_samples/momo-axes.json
 ```
 
-先做推断，后读抽查点。按距离选最近段，再检查轴向误差是否在 30° 内。旧组半径为图高 1.6%，新组为 1.2%。对照点距任何候选不超过图高 0.6% 就计为触发，越少越好。比较 `original`、`screened`、`all`、`matched` 和 `original_count`。后两项按图固定候选段数，先保留通过原尺寸检查的原有段，再按既定顺序补足至各方案的最小可用数，或最多回补到旧数量。非极大值抑制可能改变最近候选，命中增加不一定来自直接旋转线条。该评价衡量可见方向，不能证明物理载荷正确。
+先做推断，后读抽查点。按距离选最近段，再检查轴向误差是否在 30° 内。旧组半径为图高 1.6%，新组为 1.2%。对照点距任何候选不超过图高 0.6% 就计为触发，越少越好。分别记录 `original`、`screened`、`primary` 和 `with_suggestions`。最后一项仅在检查半径内找不到任何主线时允许查看补充建议。主线方向即使有偏差，也不能挑一条更合预期的弱线顶替。若加速度改变了主线端点、序号或主线图，直接视为实现错误。该评价只衡量可见方向，不能证明物理载荷正确。
 
 ## Projected fabric directions
 
 The first three commands analyse an existing inventory and verify the output. The optional `--mechanics` flag stores it under the inventory and carries the settings through post-edit rechecks. `--compare-loads` adds left and right trials. `--support-accel AX AY` specifies the acceleration of a translating support frame in units of g, positive right and down. Omit it for a conservative outline hypothesis, or use `0 0` for a stationary support.
 
-This is a virtual two-dimensional plane-stress experiment, not a reconstruction of true fabric properties. It solves a constrained triangular membrane under effective gravity, elbow compression and possible hand traction. Instability, missing supports or lack of compression cause abstention. Green segments in `directions.png` receive mechanical weight, purple segments rely on local tone alone, and grey segments are retained source observations. The hypotheses do not authorize edits. Compare the fixed-count scores with visual-only results as well as the original baseline. The candidate counts, near-control triggers and unknowns matter as much as the number of aligned folds.
+This is a virtual two-dimensional plane-stress experiment, not a reconstruction of true fabric properties. It solves a constrained triangular membrane under effective gravity, elbow compression and possible hand traction. Instability, missing supports or lack of compression cause abstention. The visual pass freezes the existing lines and tonal predictions in `primary.json` and `directions.png` before solving any loads. Mechanics can only reference existing weak visual IDs in `trials.selected.suggestions`. Their review overlay is `suggestions.png`. It cannot move a line or reorder candidates. The evaluator checks the closest primary segment first and consults suggestions only in an uncovered neighbourhood. Results never authorize edits.

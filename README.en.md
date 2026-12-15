@@ -10,7 +10,7 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 [Round 15 · Inspection and local review](docs/INSPECTION.en.md) covers read-only analysis, point queries, visible-part constraints, cumulative protection and post-edit checks. A confirmed isolated streak on red hair can run through one complete cycle. Other repairs can supply an aligned local patch.
 
-Use `inspect --mechanics --compare-loads` to compare [projected fold directions](docs/FOLDS.md#projected-fabric-directions) under stationary, lateral and outline-based loading assumptions.
+Use `inspect --mechanics --compare-loads` to compare [projected fold directions](docs/FOLDS.md#projected-fabric-directions) under stationary, lateral and outline-based loading assumptions. Mechanical suggestions reference weak visual cues separately and leave primary lines unchanged.
 
 [Round 14 validation and next steps](docs/NEXT.md#next-steps)
 

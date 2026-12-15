@@ -5,24 +5,28 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
 from . import cloth_directions as directions
 from . import cloth_mechanics as mechanics
-from . import colourspace
+from . import colourspace, reading_paint
 from .observe import digest, read, write
 
 DEPENDENCIES = (
     "part_id.png",
+    "material.png",
+    "review.png",
+    "paint.png",
     "motif_id.png",
     "inverse_depth.png",
     "parts.json",
     "landmarks.json",
     "structure.json",
 )
-FILES = ("folds.json", "field.npz", "supports.png", "directions.png")
-VERSION = "projected-folds-1"
+FILES = ("folds.json", "field.npz", "supports.png", "directions.png", "primary.json", "suggestions.png")
+VERSION = "projected-folds-3"
 
 
 def inputs(folder, source):
@@ -82,6 +86,33 @@ def to_native(candidates, owners, size):
     return records
 
 
+def locked_pixels(atlas, primary):
+    # Keep the actual source keylines and a corridor around all primary
+    # predictions, regardless of the direction or strength of any loads.
+    locked = np.uint8(plane(atlas, "paint.png") == reading_paint.LINE)
+    pen = max(3, round(max(locked.shape) * 0.006))
+    for row in primary:
+        cv2.line(locked, tuple(row["start"]), tuple(row["end"]), 1, pen)
+    return locked
+
+
+def visual_pass(atlas, owners, lab, ids, depth, base):
+    """Freeze immutable visual geometry before creating the first load case."""
+    field = directions.visual_field(lab, ids, depth)
+    raw = directions.segments(field, lab, ids, depth)
+    primary = to_native(raw, owners, ids.shape[1::-1])
+    locked = locked_pixels(atlas, base + primary)
+    faint = directions.segments(field, lab, ids, depth, weak=True)
+    remaining = []
+    for row in to_native(faint, owners, ids.shape[1::-1]):
+        a, b = np.array(row["start"]), np.array(row["end"])
+        x, y = np.rint(np.linspace(a, b, 1 + 2 * int(np.max(abs(b - a))))).astype(int).T
+        if locked[y, x].any():
+            continue
+        remaining.append(dict(row, visual_id=len(remaining) + 1))
+    return primary, remaining
+
+
 def _figures(folder, rgba, report, field):
     w, h = report["size"]
     scale = min(1.0, 1760 / max(w, h))
@@ -133,10 +164,16 @@ def _figures(folder, rgba, report, field):
     draw = ImageDraw.Draw(out)
     for edge in report["base"]:
         line(draw, edge["start"], edge["end"], "#737d93", pen)
-    for edge in report["trials"]["selected"]["additional"]:
-        colour = "#047164" if edge["mechanical_weight"] > 0 else "#7965ad"
-        line(draw, edge["start"], edge["end"], colour, pen)
+    for edge in report["visual"]:
+        line(draw, edge["start"], edge["end"], "#6154a2", pen)
     out.save(folder / "directions.png")
+    # Suggestions are a separate diagnostic, never painted over the primary view.
+    hints = canvas.copy()
+    draw = ImageDraw.Draw(hints)
+    for row in report["trials"]["selected"]["suggestions"]:
+        edge = report["weak"][row["visual_id"] - 1]
+        line(draw, edge["start"], edge["end"], "#007360", pen + 1)
+    hints.save(folder / "suggestions.png")
 
 
 def build(source, atlas, output, *, acceleration=None, compare=False, rgba=None):
@@ -151,25 +188,29 @@ def build(source, atlas, output, *, acceleration=None, compare=False, rgba=None)
     geo = read(atlas / "structure.json")
     owners, visible = surfaces(atlas, parts, rgba)
     lab, ids, depth = directions.plate(rgba, owners, plane(atlas, "inverse_depth.png"))
-    visual = directions.visual_field(lab, ids, depth)
     size = ids.shape[1::-1]
     base = [
         {"part_id": q["part_id"], "start": q["start"], "end": q["end"], "id": q["id"]}
         for q in geo["folds"]
         if supported(q, owners)
     ]
-    trials = {}
-
-    def record(name, field, weights=None):
-        raw = directions.segments(field, lab, ids, depth, weights=weights, original=visual)
-        extra = to_native(raw, owners, size)
-        trials[name] = {
-            "additional": extra,
-            "rejected_at_native_size": len(raw) - len(extra),
-            "mechanical_count": sum(r["mechanical_weight"] > 0 for r in extra),
-        }
-
-    record("visual", visual)
+    visual, weak = visual_pass(atlas, owners, lab, ids, depth, base)
+    output.mkdir()
+    write(
+        output / "primary.json",
+        {
+            "source_sha256": report["source_sha256"],
+            "base": base,
+            "visual": visual,
+            "weak": weak,
+            "authorizes_edit": False,
+        },
+    )
+    vetoes = directions.visual_vetoes(
+        weak, plane(atlas, "material.png"), plane(atlas, "review.png"), lab, ids
+    )
+    remaining = [r for r in weak if str(r["visual_id"]) not in vetoes]
+    trials = {"visual": {"suggestions": []}}
     cases = {"gravity": (0.0, 0.0)}
     if compare:
         cases.update(left=(-0.5, 0.0), right=(0.5, 0.0))
@@ -177,11 +218,9 @@ def build(source, atlas, output, *, acceleration=None, compare=False, rgba=None)
     for key, frame in cases.items():
         panels, data, step = mechanics.project(owners, parts, pose, geo, visible=visible, acceleration=frame)
         pressure = directions.mechanical_field(ids, report["size"], panels, data)
-        fused, weights = directions.combine(visual, pressure)
-        record(key, fused, weights)
+        trials[key] = {"suggestions": directions.corroborate(remaining, pressure, report["size"])}
         trials[key]["acceleration_g"] = frame
         trials[key]["stable_triangles"] = sum(row["stable"] for row in panels)
-    output.mkdir()
     np.savez_compressed(output / "field.npz", **data)
     report.update(
         version=VERSION,
@@ -190,6 +229,9 @@ def build(source, atlas, output, *, acceleration=None, compare=False, rgba=None)
         step=step,
         panels=panels,
         base=base,
+        visual=visual,
+        weak=weak,
+        visual_vetoes=vetoes,
         withheld_base=len(geo["folds"]) - len(base),
         trials=trials,
         analysis_size=size,
@@ -202,7 +244,7 @@ def build(source, atlas, output, *, acceleration=None, compare=False, rgba=None)
             "scope": "quasi-static direction hypotheses, no inferred physical speed or true stress",
             "sensitivity": "gravity rotated +/-15 degrees, local loads +/-50%, nonzero acceleration +/-35%",
             "direction": "axis2 stores (cos(2 theta),sin(2 theta)); quality > 0.2, spread <= 30 degrees",
-            "candidates": "base plus each trial's additional lines; shortlist only",
+            "candidates": "immutable base and visual first; suggestions reference weak visual IDs only",
         },
     )
     _figures(output, rgba, report, data)
@@ -223,8 +265,10 @@ def summary(report):
         ),
         "stable_triangles": report["trials"]["selected"]["stable_triangles"],
         "base": len(report["base"]),
-        "supplement": len(report["trials"]["selected"]["additional"]),
-        "mechanically_weighted": report["trials"]["selected"]["mechanical_count"],
+        "visual": len(report["visual"]),
+        "weak_visual": len(report["weak"]),
+        "withheld_weak": len(report["visual_vetoes"]),
+        "supplement": len(report["trials"]["selected"]["suggestions"]),
     }
 
 
@@ -356,19 +400,48 @@ def verify(source, atlas, folder, *, rgba=None):
     if report["settings"]["compare"]:
         modes |= {"left", "right"}
     check(set(report["trials"]) == modes, "Missing load case")
+    primary = read(folder / "primary.json")
+    check(
+        primary
+        == {
+            "source_sha256": report["source_sha256"],
+            "base": report["base"],
+            "visual": report["visual"],
+            "weak": report["weak"],
+            "authorizes_edit": False,
+        },
+        "Primary visual records changed",
+    )
+    # Rebuild the visual pass with no load arguments, even for a manually
+    # specified acceleration. A changed hash alone is not permission to alter it.
+    lab, ids, depth = directions.plate(rgba, owners, plane(atlas, "inverse_depth.png"))
+    visual, weak = visual_pass(atlas, owners, lab, ids, depth, valid_base)
+    check(visual == report["visual"] and weak == report["weak"], "Visual geometry or ordering changed")
+    vetoes = directions.visual_vetoes(
+        weak, plane(atlas, "material.png"), plane(atlas, "review.png"), lab, ids
+    )
+    check(vetoes == report["visual_vetoes"], "Changed visual exclusions")
+    remaining = [r for r in weak if str(r["visual_id"]) not in vetoes]
     for name, run in report["trials"].items():
-        extra = run["additional"]
+        entries = run["suggestions"]
+        keys = [r["visual_id"] for r in entries]
         check(
-            all(
-                supported(edge, owners)
-                and 0.0 < edge["visual_strength"] <= 1.001
-                and 0 <= edge["mechanical_weight"] <= 0.35
-                for edge in extra
+            keys == sorted(set(keys))
+            and all(1 <= i <= len(weak) and str(i) not in vetoes for i in keys)
+            and all(
+                r.get("review_only") is True
+                and 0 <= r["median_axis_gap_deg"] <= 22.5
+                and set(r) == {"visual_id", "agreeing_samples", "median_axis_gap_deg", "review_only"}
+                for r in entries
             ),
-            "Unverified fold direction",
+            "Invalid mechanical suggestion",
         )
-        count = sum(r["mechanical_weight"] > 0 for r in extra)
-        check(
-            run["mechanical_count"] == count and (name != "visual" or count == 0), "Unverified physics score"
-        )
+        if name == "visual":
+            check(not entries, "Visual baseline contains mechanical suggestions")
+    pressure = directions.mechanical_field(ids, report["size"], report["panels"], field)
+    check(
+        directions.corroborate(remaining, pressure, report["size"])
+        == report["trials"]["selected"]["suggestions"],
+        "Unverified mechanical support",
+    )
     return summary(report)

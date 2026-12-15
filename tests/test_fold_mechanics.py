@@ -166,17 +166,24 @@ class DirectionTests(unittest.TestCase):
         ids = np.ones(depth.shape, "u2")
         gravity = np.full(colour.shape, [-1, 0, 1], "f")
         v = directions.visual_field(colour, ids, depth)
-        combined, w = directions.combine(v, gravity)
-        self.assertFalse(w.any())
-        self.assertEqual(directions.segments(combined, colour, ids, depth), [])
+        lines = directions.segments(v, colour, ids, depth, weak=True)
+        self.assertEqual(lines, [])
+        self.assertEqual(directions.corroborate(lines, gravity, ids.shape[1::-1]), [])
 
-    def test_mechanics_can_nudge_a_weak_mark_but_cannot_turn_it_orthogonally(self):
-        observed = np.float32([[[1, 0, 0.5], [1, 0, 0.55], [1, 0, 0.4]]])
-        model = np.float32([[[0.6, 0.8, 1], [-1, 0, 1], [0.6, 0.8, 0.12]]])
-        mixed, weights = directions.combine(observed, model)
-        self.assertGreater(mixed[0, 0, 1], 0)
-        self.assertLessEqual(weights.max(), 0.35)
-        np.testing.assert_allclose(mixed[0, 1:], observed[0, 1:])
+    def test_physics_can_only_reference_supported_weak_visual_ids(self):
+        candidates = [
+            {"start": [2, 3], "end": [21, 3], "visual_id": 1},
+            {"start": [4, 2], "end": [4, 20], "visual_id": 2},
+        ]
+        model = np.full((25, 25, 3), [1, 0, 0.8], np.float32)
+        result = directions.corroborate(candidates, model, (25, 25))
+        self.assertEqual([r["visual_id"] for r in result], [1])
+        self.assertNotIn("start", result[0])
+        self.assertTrue(result[0]["review_only"])
+        model[:, :, 0] = -1
+        self.assertEqual([r["visual_id"] for r in directions.corroborate(candidates, model, (25, 25))], [2])
+        model[:, :, 2] = 0.1
+        self.assertFalse(directions.corroborate(candidates, model, (25, 25)))
 
     def test_dark_crease_on_single_panel_and_reject_hue_only_print(self):
         image = np.full((110, 122, 3), [78, 0, 0], "f")
@@ -253,12 +260,35 @@ class AttachedFoldEvidence(unittest.TestCase):
         with patch.object(observe, "observe_master", side_effect=AssertionError("reran a model")):
             folds.run(self.src, self.atlas, fresh, acceleration=[0.0, 0.0])
             self.assertEqual(
-                read(fresh / "folds.json")["trials"]["gravity"]["additional"],
-                read(fresh / "folds.json")["trials"]["selected"]["additional"],
+                read(fresh / "folds.json")["trials"]["gravity"]["suggestions"],
+                read(fresh / "folds.json")["trials"]["selected"]["suggestions"],
             )
         self.assertEqual(digest(self.src), old)
         with self.assertRaises(FileExistsError):
             folds.run(self.src, self.atlas, fresh)
+
+    def test_loads_never_change_a_single_visual_endpoint_or_its_order(self):
+        primary = self.atlas / "mechanics"
+        for name, value in (("auto", None), ("freefall", [0.0, 1.0]), ("left", [-0.5, 0.2])):
+            dest = self.root / name
+            folds.run(self.src, self.atlas, dest, acceleration=value, compare=True)
+            self.assertEqual(digest(primary / "primary.json"), digest(dest / "primary.json"))
+            self.assertEqual(digest(primary / "directions.png"), digest(dest / "directions.png"))
+            if name == "freefall":
+                self.assertEqual(read(dest / "folds.json")["trials"]["selected"]["suggestions"], [])
+
+    def test_overwriting_visual_geometry_is_detected_even_with_updated_hash(self):
+        study = self.atlas / "mechanics"
+        doc = read(study / "folds.json")
+        original = read(study / "primary.json")
+        self.assertTrue(original["visual"])
+        original["visual"][0]["start"][0] += 1
+        doc["visual"] = original["visual"]
+        write(study / "primary.json", original)
+        doc["files"]["primary.json"] = digest(study / "primary.json")
+        write(study / "folds.json", doc)
+        with self.assertRaisesRegex(ValueError, "Visual geometry"):
+            folds.verify(self.src, self.atlas, study)
 
     def test_do_not_accept_changed_source_or_swapped_frame(self):
         study = self.atlas / "mechanics"
@@ -317,18 +347,20 @@ class AttachedFoldEvidence(unittest.TestCase):
         self.assertEqual(new["source_sha256"], digest(edit / "result.png"))
 
 
-class FixedBudgetTests(unittest.TestCase):
-    def test_nearest_wrong_candidate_remains_a_failure_and_matched_counts_are_equal(self):
+class VisualPriorityTests(unittest.TestCase):
+    def test_a_closer_mechanical_proposal_cannot_replace_visual_evidence(self):
         from score_folds import compare
 
-        near = {"start": [39, 20], "end": [39, 85], "part_id": 1}
+        near = {"start": [33, 20], "end": [33, 85], "part_id": 1}
         other = {"start": [10, 56], "end": [74, 56], "part_id": 1}
         record = {
             "size": [500, 1000],
             "source_sha256": "id",
             "base": [near],
             "withheld_base": 1,
-            "trials": {"visual": {"additional": [other]}, "selected": {"additional": [other, other]}},
+            "visual": [],
+            "weak": [other],
+            "trials": {"visual": {"suggestions": []}, "selected": {"suggestions": [{"visual_id": 1}]}},
         }
         original = {
             "sha256": "id",
@@ -343,9 +375,58 @@ class FixedBudgetTests(unittest.TestCase):
             "controls": [[12, 56, "print"]],
         }
         r = compare({"folds": [other, near]}, record, original, extra)
-        self.assertEqual(r["matched"]["visual"]["segments"], r["matched"]["selected"]["segments"])
-        self.assertEqual(r["matched"]["selected"]["counts"]["added"], {"angle": 1})
-        self.assertEqual(r["matched"]["selected"]["counts"]["controls"], {"triggered": 1})
+        self.assertEqual(
+            r["with_suggestions"]["visual"]["segments"], r["with_suggestions"]["selected"]["segments"]
+        )
+        self.assertEqual(r["with_suggestions"]["selected"]["counts"]["added"], {"angle": 1})
+        self.assertEqual(r["with_suggestions"]["selected"]["counts"]["controls"], {"triggered": 1})
+        stats = r["with_suggestions"]["selected"]["items"]
+        self.assertEqual(stats["controls"][0]["basis"], "weak_corroborated")
+        self.assertEqual(stats["added"][0]["basis"], "visual")
         extra["sha256"] = "other"
         with self.assertRaises(ValueError):
             compare({"folds": []}, record, original, extra)
+
+
+class VisualVetoTests(unittest.TestCase):
+    def test_three_parallel_ribs_but_no_imaginary_pattern_from_one_crease(self):
+        ids = np.full((101, 120), 2, "u2")
+        x = np.arange(120, dtype="f")
+
+        def pattern(peaks):
+            profile = 80 - sum(2.5 * np.exp(-0.5 * ((x - q) / 1.5) ** 2) for q in peaks)
+            return np.tile(profile, (101, 1))
+
+        self.assertTrue(directions.repeated_ribs(pattern([47, 60, 73]), ids, np.array([60, 50]), 1.0))
+        self.assertFalse(directions.repeated_ribs(pattern([60]), ids, np.array([60, 50]), 1.0))
+        ids[:, 61:] = 3
+        self.assertFalse(directions.repeated_ribs(pattern([47, 60, 73]), ids, np.array([60, 50]), 1.0))
+
+    def test_hand_shadow_and_uncertain_material_have_priority_over_mechanical_support(self):
+        lab = np.zeros((100, 160, 3), "f")
+        ids = np.ones((100, 160), "u2")
+        materials = np.full(ids.shape, 5, "u1")
+        materials[56, 52] = 3
+        flags = np.zeros_like(materials)
+        flags[30, 75] = 32
+        marks = [
+            {"at": [50, 55], "visual_id": 12},
+            {"at": [75, 30], "visual_id": 13},
+            {"at": [100, 30], "visual_id": 14},
+        ]
+        self.assertEqual(
+            directions.visual_vetoes(marks, materials, flags, lab, ids),
+            {"12": "near_occluder", "13": "uncertain_surface"},
+        )
+
+    def test_primary_keylines_and_predicted_axes_both_block_new_marks(self):
+        from character_kit import reading_paint
+
+        with TemporaryDirectory() as d:
+            folder = Path(d)
+            roles = np.full((99, 144), reading_paint.BASE, "u1")
+            roles[20:80, 75] = reading_paint.LINE
+            save(folder / "paint.png", roles)
+            locked = folds.locked_pixels(folder, [{"start": [30, 10], "end": [30, 70]}])
+            self.assertTrue(locked[40, 30] and locked[40, 75])
+            self.assertFalse(locked[40, 52])

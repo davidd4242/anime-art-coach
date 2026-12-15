@@ -87,11 +87,7 @@ def benchmark(source, original, probes, models, sizes, *, fold_probes=None):
                 comparison = compare(
                     read(dst / "structure.json"), study, item, dict(extra, sha256=item["sha256"])
                 )
-                result["scales"][-1]["folds"] = {
-                    "matched": comparison["matched"],
-                    "all": comparison["all"],
-                    "original": comparison["original"],
-                }
+                result["scales"][-1]["folds"] = comparison
     if digest(source) != native["source_sha256"] or digest(probes) != native["probes_sha256"]:
         raise ValueError("Source or evaluation probes changed during benchmark")
     return result

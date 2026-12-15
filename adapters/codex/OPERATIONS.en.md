@@ -2,6 +2,8 @@
 
 [简体中文](OPERATIONS.md) · English
 
+For folds, inspect the [primary visual lines](../../docs/FOLDS.md#projected-fabric-directions) first. Mechanical suggestions are secondary and cannot replace or redirect a visible line.
+
 Open the extracted project root in Codex and ask the assistant to read this guide and the [usage guide](../../docs/USAGE.en.md). The Python renderer works locally without an image-generation service.
 
 For inspection or a requested local repair, follow [the inspection guide](../../docs/INSPECTION.en.md) first. Stop after verification for a read-only task. Confirm the target and mask before any repair. Use `recheck` after writeback. The isolated red-hair `cycle-streak` command includes this check. Start another edit with the accepted result and its fresh inventory. Supply the previous review via `--protect` at selection and verification. Retry from the pre-edit image if needed.
