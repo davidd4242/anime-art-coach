@@ -45,6 +45,24 @@ def encode(x):
     return np.where(x <= 0.0031308, 12.92 * x, 1.055 * x ** (1 / 2.4) - 0.055)
 
 
+def reduced(rgba, side):
+    """Area reduction of premultiplied linear RGB. Hidden colours have no weight."""
+    h, w = rgba.shape[:2]
+    if not side or side >= max(w, h):
+        return rgba
+    size = tuple(max(1, round(x * side / max(w, h))) for x in (w, h))
+    alpha = unit(rgba[:, :, 3])
+    coverage = cv2.resize(alpha, size, interpolation=cv2.INTER_AREA)
+    result = np.zeros(coverage.shape + (4,), rgba.dtype)
+    peak = np.iinfo(rgba.dtype).max
+    for j in range(3):
+        channel = cv2.resize(decode(rgba[:, :, j]) * alpha, size, interpolation=cv2.INTER_AREA)
+        value = np.clip(channel / np.maximum(coverage, 1e-8), 0, 1)
+        result[:, :, j] = np.rint(encode(value) * peak)
+    result[:, :, 3] = np.rint(coverage.clip(0, 1) * peak)
+    return result
+
+
 def convert_tensor(image, *, source, target, channel_axis=-1):
     """NumPy RGB or RGBA with explicit channel axis. Never gamma-transform alpha."""
     if source not in ("srgb", "linear") or target not in ("srgb", "linear"):

@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import cv2
 import numpy as np
 from skimage.color import deltaE_ciede2000
 
@@ -29,22 +28,7 @@ CASES = {
 }
 
 
-def reduced(rgba, side):
-    """Area reduction of premultiplied linear RGB. Hidden colours have no weight."""
-    h, w = rgba.shape[:2]
-    if not side or side >= max(w, h):
-        return rgba
-    size = tuple(max(1, round(x * side / max(w, h))) for x in (w, h))
-    alpha = cs.unit(rgba[:, :, 3])
-    coverage = cv2.resize(alpha, size, interpolation=cv2.INTER_AREA)
-    result = np.zeros(coverage.shape + (4,), rgba.dtype)
-    peak = np.iinfo(rgba.dtype).max
-    for j in range(3):
-        channel = cv2.resize(cs.decode(rgba[:, :, j]) * alpha, size, interpolation=cv2.INTER_AREA)
-        value = np.clip(channel / np.maximum(coverage, 1e-8), 0, 1)
-        result[:, :, j] = np.rint(cs.encode(value) * peak)
-    result[:, :, 3] = np.rint(coverage.clip(0, 1) * peak)
-    return result
+reduced = cs.reduced
 
 
 def perturb(clean, gain, da, db):

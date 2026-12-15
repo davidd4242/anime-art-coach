@@ -38,6 +38,18 @@ python scripts/character.py inspect-point examples/momo.png runs/momo-16 --point
 
 识别结果不会自动启动修复。旧记录中的同名编号不能直接用于新图。重新读图可能改变亮纹的分类。保留原图，新位置用当前版本重新查询，下一轮传入此前已接受的保护目录。
 
+## 可选的半尺寸复读
+
+```sh
+python scripts/character.py paint-stability examples/momo.png runs/momo-16 runs/momo-audit --point 476 251
+```
+
+这条命令在临时目录把原图按线性 RGB 和预乘透明度缩至半尺寸，用相同模型重新分析。将原像素中心映射到小图，记录两次判定。原始分色、已有保护记录和图像都不改变。它只提示尺度敏感性，不自动裁决，不是修改蒙版。
+
+- `audit.json` 记录原图、读图报告、小图摘要、查询点和类别转移表。转移表的行是原图，列是半尺寸，排除原稿背景。
+- `half_roles.png` 是小图角色索引。`stability.png` 是原尺寸分歧图，按 `states` 解码。`preview.png` 为可视化。
+- 预览中蓝色为底色和阴影互换，绿色为只有原图读到笔触，橙色为只有小图读到笔触，紫红为描线与高光互换，灰紫为其他过渡或待复核变化，深色为小图失去可见覆盖。即便两次相同也可能判断有误。
+
 ## 复测
 
 ```sh
@@ -54,5 +66,7 @@ Run the commands above from the project root using the Studio environment. `insp
 `paint.png` indexes roles. `paint_evidence.png` indexes the explanations in `inspection.json` under `paint_analysis`. `views/marks.png` distinguishes dark-blue ink, orange highlights, teal eye reflections and magenta unconfirmed light strokes. Use `inspect-point` for the original position and the reason. Neither a bright mark nor a predicted shadow grants edit permission.
 
 If a person explicitly confirms a single ambiguous hair streak, the corresponding region may specify `"confirm_light_mark": true` with an exact colour seed, one visible hair part and a polygon. This applies only to a connected `isolated_light_mark` with no other review flag. Other exclusions, alpha, locks and previous protections still apply.
+
+The optional `paint-stability` command compares the full image to an independently analysed half-size version. It reports disagreements without replacing classifications or authorizing edits.
 
 The new scorer uses exact centre pixels, including abstentions as misses. The older neighbourhood benchmark remains separate. The included samples are illustrative probes, not dense ground truth. A colour role cannot establish an artist's intent.

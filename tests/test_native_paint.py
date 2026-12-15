@@ -382,3 +382,70 @@ class ProbeTests(unittest.TestCase):
         record = summary(rows)
         self.assertEqual((record["hits"], record["n"], record["unresolved"]), (1, 3, 2))
         self.assertEqual(record["classes"]["highlight"]["fn"], 2)
+
+
+class StabilityTests(unittest.TestCase):
+    def test_area_reduction_takes_no_weight_from_hidden_colour(self):
+        a = np.full((4, 4, 4), [0, 255, 0, 0], np.uint8)
+        a[::2, ::2] = [207, 50, 118, 255]
+        down = cs.reduced(a, 2)
+        np.testing.assert_array_equal(down, np.full((2, 2, 4), [207, 50, 118, 64], np.uint8))
+
+    def test_coordinates_ignore_transparent_canvas_and_never_relabel(self):
+        from character_kit import paint_stability as scale
+
+        small = np.uint8([[2, 4], [1, 0]])
+        native = np.uint8([[1, 2, 3, 1], [2, 4, 4, 0], [5, 2, 1, 0], [1, 1, 1, 6]])
+        original = native.copy()
+        result, pairs = scale.compare(native, small)
+        np.testing.assert_array_equal(native, original)
+        np.testing.assert_array_equal(
+            result, np.uint8([[2, 1, 5, 4], [1, 3, 1, 0], [6, 2, 7, 0], [1, 1, 7, 7]])
+        )
+        self.assertEqual(pairs.sum(), np.count_nonzero(native))
+        self.assertEqual(scale._project(64, 65, 32), 31)
+        with self.assertRaises(ValueError):
+            scale.compare(small, native)
+        with self.assertRaises(ValueError):
+            scale.compare(native, np.full_like(small, 32))
+
+    def test_optional_audit_protects_input_and_binds_both_passes(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from character_kit import inspection, observe
+        from character_kit import paint_stability as scale
+        from character_kit.observe import digest, save
+        from test_inspection_roundtrip import observations
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(observe, "models_at", lambda _: {}),
+            patch.object(observe, "observe_master", observations),
+        ):
+            d = Path(tmp)
+            src = d / "input.png"
+            a = np.full((159, 97, 4), [212, 90, 102, 255], np.uint8)
+            a[42:66, 22, :3] = 240
+            save(src, a)
+            inspection.run(src, d / "read", None)
+            original = [digest(src), digest(d / "read/inspection.json"), digest(d / "read/paint.png")]
+            result = scale.audit(src, d / "read", d / "study", None, points=[[16, 20], [96, 158]])
+            self.assertEqual(result["half_size"], [49, 80])
+            self.assertEqual(result["points"][1]["half_xy"], [48, 79])
+            self.assertEqual(sum(result["counts"].values()), 159 * 97)
+            self.assertFalse(result["authorizes_edit"])
+            self.assertEqual(
+                original, [digest(src), digest(d / "read/inspection.json"), digest(d / "read/paint.png")]
+            )
+            for name, expected in result["files"].items():
+                self.assertEqual(digest(d / "study" / name), expected)
+            with self.assertRaises(FileExistsError):
+                scale.audit(src, d / "read", d / "study", None)
+            with self.assertRaises(ValueError):
+                scale.audit(src, d / "read", d / "bad", None, points=[[-1, 17]])
+            self.assertFalse((d / "bad").exists())
+            a[0, 0, 0] -= 1
+            save(src, a)
+            with self.assertRaisesRegex(ValueError, "Source"):
+                scale.audit(src, d / "read", d / "changed", None)

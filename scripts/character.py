@@ -60,6 +60,9 @@ def parser():
     p = action("inspect-point", "查询已核验读图中的部位、发束、色号与复核理由")
     arguments(p, "source", "inspection")
     p.add_argument("--point", nargs=2, action="append", required=True, type=int, metavar=("X", "Y"))
+    p = action("paint-stability", "可选半尺寸复读，只标出与原图分色不同的位置", models=True)
+    arguments(p, "source", "inspection", "output")
+    p.add_argument("--point", nargs=2, action="append", default=[], type=int, metavar=("X", "Y"))
     p = action("recheck", "核对单次回贴后重新读图，拒绝旧蒙版、越界和透明度变化", models=True)
     arguments(p, "before", "inspection", "selection", "repair", "output")
     p.add_argument("--protect", type=Path, help="已确认的上一轮复核目录，或原尺寸黑白保护区")
@@ -190,6 +193,10 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd == "paint-stability":
+        from character_kit.paint_stability import audit
+
+        return audit(a.source, a.inspection, a.output, a.models, points=a.point)
     if cmd in ("fold-directions", "verify-folds"):
         from character_kit import fold_evidence, inspection
 

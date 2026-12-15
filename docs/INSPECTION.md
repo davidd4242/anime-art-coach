@@ -63,7 +63,7 @@ python scripts/character.py inspect-point source.png read-0 --point 318 570
 python scripts/character.py mask source.png target-1.json select-1 --inspection read-0
 ```
 
-核对 `select-1/marked.png`、`allowed.png` 和 `request.json`。问题框每边外扩 25% 取上下文，遇画布边界截断。绿色标记只用于查看。只允许白色蒙版内的像素被改动。可用 `exclude` 多边形排除区域，用 `lock_ids` 进一步限定发束。使用 `--inspection` 时必须给同版图的部位编号，待复核像素被排除。取色只在同一部位内按固定样本的 Lab 色差和四连通性收窄范围。发束间还需直接相邻、局部走向和深度连续，且没有描线阻断。
+核对 `select-1/marked.png`、`allowed.png` 和 `request.json`。问题框每边外扩 25% 取上下文，遇画布边界截断。绿色标记只用于查看。只允许白色蒙版内的像素被改动。可用 `exclude` 多边形排除区域，用 `lock_ids` 进一步限定发束。使用 `--inspection` 时必须给同版图的部位编号，待复核像素默认被排除。仅当人已明确确认单条孤立亮纹，才按[单条亮纹的规则](PAINT-INSPECTION.md)指定 `confirm_light_mark`。取色只在同一部位内按固定样本的 Lab 色差和四连通性收窄范围。发束间还需直接相邻、局部走向和深度连续，且没有描线阻断。
 
 ## 3　单项修复与复核
 
