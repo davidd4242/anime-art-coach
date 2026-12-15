@@ -6,6 +6,8 @@ Start a localization task with the [review and localization commands](../../docs
 
 See [native paint evidence](../../docs/PAINT-INSPECTION.md#native-paint-evidence) for tone and stroke analysis. Inspect `paint_reason` before drawing any conclusion. Never authorize an edit solely from a predicted highlight or isolated light mark.
 
+For narrow pale strokes on coloured surfaces, also run `review-lights`. Inspect continuation, neighbouring strokes and the fit of the surrounding colour. Keep the optical evidence separate from the artistic interpretation and permission to edit.
+
 For folds, inspect the [primary visual lines](../../docs/FOLDS.md#projected-fabric-directions) first. Mechanical suggestions are secondary and cannot replace or redirect a visible line.
 
 Open the extracted project root in Codex and ask the assistant to read this guide and the [usage guide](../../docs/USAGE.en.md). The Python renderer works locally without an image-generation service.

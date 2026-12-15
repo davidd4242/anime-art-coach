@@ -9,6 +9,7 @@
 ```sh
 python scripts/character.py inspect examples/momo.png runs/read --layers --mechanics
 python scripts/character.py review-reading examples/momo.png runs/read runs/audit --point 478 262
+python scripts/character.py review-lights examples/momo.png runs/read runs/audit runs/light-check
 python scripts/character.py locate examples/momo.png runs/read runs/left --audit runs/audit --text "标出画面左眼的反光，保留描线"
 ```
 
@@ -27,6 +28,14 @@ python scripts/character.py locate examples/momo.png runs/read runs/left --audit
 单色、细长、较亮都可能是刻意用笔。检查眼内结构和图案、相邻成组亮纹、两侧颜色、收尖、发束分界和遮挡。沿笔触长轴拟合渐变，检查两端是否突然截断。独立找到的浅色细条即使补齐了原来漏掉的像素，也不能直接扩大可写范围。腿部的皮肤与鞋袜判读会参考同一人脸部和手臂的受光色，只有关节有直接投影时才检查相应的小腿范围。证据不足时保留原样。
 
 即使两次读图相同，也无法从一张合成图证明绘制意图。结构复核中的 `fold_edges` 只反映两次读到的原始衣褶边缘，衣褶主线另按[视觉主线](FOLDS.md)检验。力学只给补充建议。`suggested_contacts` 单列原有层序未定时的局部推测，参考同一对部位附近的轮廓和附着关系。原有的未知、冲突和已观察到的顺序都不会被覆盖。
+
+## 独立核对有色区域里的亮纹
+
+当头发、鞋袜或衣服上有不明的浅线时，用 `review-lights` 补查。它从原稿实际颜色寻找四周封闭的细长笔触。在外沿像素上拟合线性 RGB 平面，用 Lab 色差测量内部像素偏离周围色面的程度。再沿两端追踪是否仍有浅色笔触延续，核对收尖、相邻同组笔触、材质和透明度。
+
+- `profiles.json` 给出位置、两端延续比例、色差、外沿拟合残差、主判断和独立证据。它可以在缺少可靠发束编号时报告颜色异常，不能据此合并发束。
+- `alert_id.png` 为原尺寸光学提示编号。非零值对应 `profiles.json` 里的 `id`。`optical.json` 绑定同一原稿、读图、自查记录与本次输出。
+- 看到 `abrupt_light_trace` 时对照原稿和 `previous_decision`。真实单笔反光也可能有硬切边。提示区域不能直接交给修复程序，也不能把原本不可靠的部位编号变成可写区域。明确目标以后再用 `locate` 核对选区。
 
 ## 给出一个目标
 
@@ -71,6 +80,8 @@ python tests/score_reading_review.py examples/momo.png runs/read runs/audit test
 ## Review and localize
 
 Follow the examples above from the repository root with the Studio dependencies. The text parser supports a limited set of Chinese expressions for a single visible target. Use `review-reading` for a second opinion, then `locate` for a preview. The review separates ownership errors, paint errors, inferred anatomy and disputed brush marks. Two scales can agree and still be wrong.
+
+Use `review-lights` for a separate check of abrupt pale strokes on a coloured surface. Its labels and fit residuals are evidence only and cannot authorize a repair.
 
 Screenshots may be translated or uniformly resized. Use `--marked` for one coloured hand-drawn loop. Explicit points are native pixels. Circles and ellipses use the supplied screenshot or viewport coordinates when present. All spatial cues intersect. A repeated motif, clipped annotation or conditional instruction requires review.
 
