@@ -8,6 +8,8 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 ## Character and rendering studies
 
+[Round 19 · Visible ownership](docs/OWNERSHIP.md#visible-ownership) distinguishes the visible class, estimated appearance and possible support of a detail. An optional local clothing parser provides a second reading. Disputed pixels stay protected.
+
 [Visible surfaces and local occlusion](docs/VISIBLE-LAYERS.md#visible-surfaces-and-local-occlusion) adds an OpenRaster export, local occlusion evidence, two-point queries and optional local visual review. Hidden curves remain separate from visible artwork.
 
 [Review and localize](docs/LOCATE.md#review-and-localize) explains how to compare readings, locate a single request using a short Chinese description, screenshot or circle, and verify the selected mask. [Evaluation](docs/READING-CHECKS.md#evaluation) separates protected marks from detection errors and false alarms.

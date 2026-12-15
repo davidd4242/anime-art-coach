@@ -74,6 +74,9 @@ def parser():
     p.add_argument("--audit", type=Path, help="同一原稿的 review-reading 目录")
     p.add_argument("--ora", action="store_true", help="导出可见部件与默认关闭的参考层")
     p.add_argument("--cards", type=int, choices=range(7), default=3, help="疑难交界的复核裁片上限")
+    p.add_argument(
+        "--clothing-models", type=Path, help="可选，本机已校验的 parts.onnx 所在目录，仅辅助判断归属"
+    )
     p.add_argument("--local-vision", help="可选，明确安装在本机的 Ollama 视觉模型及标签")
     p.add_argument("--vision-port", type=int, default=11434, help="仅连接 127.0.0.1")
     p = action("verify-layers", "核验局部关系、曲线遮挡和实际 ORA 图层，可同时查看原生点")
@@ -263,6 +266,7 @@ def run(a):
             budget=a.cards,
             model=a.local_vision,
             port=a.vision_port,
+            clothing_models=a.clothing_models,
         )
     if cmd == "review-lights":
         from character_kit import light_review

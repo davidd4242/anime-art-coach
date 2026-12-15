@@ -213,7 +213,7 @@ def _strand_or_ribbon(family, lab, ink, flags, chosen):
             chosen[sl][m] = vp.HAIR
 
 
-def _split(view, original, chosen, flags, scale_shape):
+def _split(view, original, chosen, flags, scale_shape, *, ownership=None):
     """Lift decisions to native pixels only within the original owner and material."""
     shape = view["material"].shape
     changed = chosen != original
@@ -226,17 +226,23 @@ def _split(view, original, chosen, flags, scale_shape):
     small_ids = _project(owners, scale_shape)
     edges = _project(changed, shape) & (_project(original, shape) == family)
     edges &= (_project(small_ids, shape) == owners) & (owners > 0) & (view.raw[:, :, 3] >= 230)
-    edges &= (view["feature_id"] == 0) & (view["motif_id"] == 0)
     proposed = _project(chosen, shape)
+    if ownership is not None:
+        ownership.align(view, edges, proposed)
+    edges &= (view["feature_id"] == 0) & (view["motif_id"] == 0)
+    if ownership is not None:
+        edges &= (view["paint"] != paint.HIGHLIGHT) & (view["paint_evidence"] != paint_native.ISOLATED)
+        edges &= (view["lock_id"] == 0) & ((view["review"] & (8 | 16 | 32)) == 0)
     serial = int(owners.max())
     splits = []
     # Retain source identifiers for untouched components, including tiny ones.
-    for k in np.unique(owners[edges]):
-        for tag in np.unique(proposed[edges & (owners == k)]):
-            where = edges & (owners == k) & (proposed == tag)
-            l, t, w, h = cv2.boundingRect(np.uint8(where))
-            sl = np.s_[t : t + h, l : l + w]
-            for win, m, stats in vp.islands(where[sl], max(5, int(0.000004 * where.size))):
+    for k, sl in enumerate(find_objects(np.where(edges, owners, 0)), 1):
+        if sl is None:
+            continue
+        within = edges[sl] & (owners[sl] == k)
+        for tag in np.unique(proposed[sl][within]):
+            where = within & (proposed[sl] == tag)
+            for win, m, stats in vp.islands(where, max(5, int(0.000004 * edges.size))):
                 if serial >= 65534:
                     raise ValueError("Too many virtual layers")
                 serial += 1
@@ -304,7 +310,7 @@ def light_carriers(view, owners):
     return out
 
 
-def analyse(view, landmarks):
+def analyse(view, landmarks, *, ownership=None):
     w, h = view.size
     factor = min(1, 1400 / max(w, h))
     shape = (max(1, round(h * factor)), max(1, round(w * factor)))
@@ -329,7 +335,11 @@ def analyse(view, landmarks):
     _legwear(family, lab, tone, limbs, bones, flags, chosen)
     _attached_details(family, owner, lab, tone == paint.LINE, flags, chosen)
     _strand_or_ribbon(family, lab, tone == paint.LINE, flags, chosen)
-    family, owners, alerts, splits = _split(view, family, chosen, flags, shape)
+    if ownership is not None:
+        ownership.resolve(view, landmarks, family, owner, lab, tone, bones, limbs, chosen)
+    family, owners, alerts, splits = _split(view, family, chosen, flags, shape, ownership=ownership)
+    if ownership is not None:
+        ownership.finish(view, family)
     return family, owners, alerts, splits, bones, _project(limbs, (h, w))
 
 

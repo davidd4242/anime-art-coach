@@ -2,6 +2,8 @@
 
 [自动读图](INSPECTION.md) · [指令定位](LOCATE.md) · [验收口径](READING-CHECKS.md) · [English](#visible-surfaces-and-local-occlusion)
 
+第十九轮起，`read-layers` 默认分析[局部归属和附着依据](OWNERSHIP.md)。已有的第一版工程仍可查询。使用新版局部指令前，在新的输出目录构建第二版工程即可。
+
 从未改动的角色图和与其绑定的读图目录开始。可以直接复用第十七轮的读图结果。以下命令在项目根目录使用本地 Studio 环境运行。新建目录时避免使用已有路径。
 
 ## 构建和查阅

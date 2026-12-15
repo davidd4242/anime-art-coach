@@ -135,21 +135,22 @@ def _face(view, landmarks, topic):
     return (result > 0) & (view["material"] == vp.FACE)
 
 
-def protection(view, landmarks, keys, review):
+def protection(view, landmarks, keys, review, material=None):
     keep = np.zeros(view.size[::-1], bool)
+    material = view["material"] if material is None else material
     for key in keys:
         if key in vp.FAMILIES:
-            keep |= view["material"] == vp.FAMILIES.index(key)
+            keep |= material == vp.FAMILIES.index(key)
         elif key in paint.TONES:
             keep |= view["paint"] == paint.TONES.index(key)
         elif key in FACIAL:
             keep |= _face(view, landmarks, key)
         elif key == "skin":
-            keep |= np.isin(view["material"], [vp.ARM, vp.LEG, vp.FACE])
+            keep |= np.isin(material, [vp.ARM, vp.LEG, vp.FACE])
         elif key == "motif":
             keep |= view["motif_id"] > 0
         elif key == "fringe":
-            front = view["material"] == vp.HAIR
+            front = material == vp.HAIR
             _area(front, "fringe", landmarks, view)
             keep |= front
         elif key == "streak":
@@ -282,7 +283,7 @@ def _components(mask, point, kind, limit):
     return result
 
 
-def candidates(view, evidence, request, scope, guard, *, point=None, limit=6):
+def candidates(view, evidence, request, scope, guard, *, point=None, limit=6, layers=None):
     """An unresolved request returns no writable result, even for a unique match."""
     marks = read(view.folder / "landmarks.json")
     target, role = request["target"], request["role"]
@@ -293,6 +294,18 @@ def candidates(view, evidence, request, scope, guard, *, point=None, limit=6):
     if guard is not None:
         active &= ~guard
     active &= ~protection(view, marks, request["protect"], evidence)
+    revised = layers is not None and layers.ownership is not None
+    material = layers.material if revised else view["material"]
+    owners = layers.owners if revised else view["part_id"]
+    if revised and request["protect"]:
+        active &= ~protection(view, marks, request["protect"], evidence, material)
+    if request.get("detail"):
+        if not revised:
+            return [], "needs_ownership_map"
+        supported = layers.ownership.detail_mask(request["detail"], material)
+        if not supported.any():
+            return [], "no_supported_detail"
+        active &= supported
     if side == "left":
         active[:, mid:] = False
     elif side == "right":
@@ -309,9 +322,9 @@ def candidates(view, evidence, request, scope, guard, *, point=None, limit=6):
         if target in FACIAL:
             active &= _face(view, marks, target)
         elif target == "skin":
-            active &= np.isin(view["material"], [vp.FACE, vp.ARM, vp.LEG])
+            active &= np.isin(material, [vp.FACE, vp.ARM, vp.LEG])
         elif target:
-            active &= view["material"] == vp.FAMILIES.index(target)
+            active &= material == vp.FAMILIES.index(target)
         if role in paint.TONES:
             active &= view["paint"] == paint.TONES.index(role)
         elif role == "motif":
@@ -332,7 +345,10 @@ def candidates(view, evidence, request, scope, guard, *, point=None, limit=6):
             part = view["part_id"][y, x]
             if not part or view["review"][y, x] or view.raw[y, x, 3] != 255:
                 return [], "unverified_colour_sample"
+            if revised and layers.veto[y, x]:
+                return [], "unverified_colour_sample"
             active &= (view["part_id"] == part) & (view["review"] == 0)
+            active &= owners == owners[y, x]
             if target == "hair":
                 lock = view["lock_id"][y, x]
                 if not lock:
@@ -343,16 +359,17 @@ def candidates(view, evidence, request, scope, guard, *, point=None, limit=6):
             if np.count_nonzero(active) > max(128, round(active.size * 0.035)):
                 return [], "colour_sample_not_local"
         rows = []
-        counts = np.bincount(view["part_id"][active])
+        counts = np.bincount(owners[active])
         if point is not None:
-            codes = [int(view["part_id"][point[1], point[0]])]
+            codes = [int(owners[point[1], point[0]])]
         else:
             codes = np.argsort(-counts, kind="stable")
         table = {r["id"]: r for r in read(view.folder / "parts.json")}
         for i in codes:
             if not i or counts[i] == 0:
                 continue
-            label = table[i]["part"]
+            original = layers.nodes[i]["source_part"] if revised else i
+            label = table[original]["part"]
             if request["area"] == "sleeve" and label != "sleeve":
                 continue
             if request["area"] == "skirt" and label not in ("skirt", "dress", "frill"):
@@ -360,15 +377,16 @@ def candidates(view, evidence, request, scope, guard, *, point=None, limit=6):
             if target in ("leg", "shoe") and side and point is None:
                 # A tiny piece of the other leg beyond the midline is not
                 # a second limb. Keep whole candidates on the requested side.
-                anchor_x = table[i]["anchor"][0]
-                if (anchor_x < mid) != (side == "left") and counts[i] < table[i]["pixels"] * 0.2:
+                anchor_x = table[original]["anchor"][0]
+                if (anchor_x < mid) != (side == "left") and counts[i] < table[original]["pixels"] * 0.2:
                     continue
-            mask = active & (view["part_id"] == i)
+            mask = active & (owners == i)
             if target == "hair" and point is not None:
                 lock = view["lock_id"][point[1], point[0]]
-                if not lock:
+                if not lock and original == i:
                     continue
-                mask &= view["lock_id"] == lock
+                if lock:
+                    mask &= view["lock_id"] == lock
             rows.extend(_components(mask, point, target or role or label, max(limit, 2)))
             # No later component can have more pixels than its owner.
             if len(rows) >= max(limit, 2):

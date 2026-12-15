@@ -50,14 +50,21 @@ CHARACTERS = str.maketrans(
         "點": "点",
         "減": "减",
         "弱": "弱",
-        "葉": "叶",
         "摺": "折",
         "讓": "让",
         "錯": "错",
         "貓": "猫",
         "環": "环",
+        "絨": "绒",
+        "綁": "绑",
+        "間": "间",
     }
 )
+DETAILS = {
+    "hanging_detail": ("trim", r"毛球|绒球"),
+    "pleated_panel": ("cloth", r"(?:头饰|头上|发箍)(?:上|的|上的)?(?:荷叶边|褶边|褶布)|褶边头饰"),
+    "exposed_skin": ("leg", r"(?:凉鞋|小腿|腿上|脚踝)(?:上|的|上的)?绑带(?:之)?间的?皮肤"),
+}
 TARGETS = {
     "pupil": r"瞳孔|瞳心",
     "iris": r"虹膜|瞳色|眼珠",
@@ -66,12 +73,12 @@ TARGETS = {
     "mouth": r"嘴|唇|口型",
     "nose": r"鼻",
     "face": r"脸|面颊|面部|腮红",
-    "trim": r"发饰|头饰|装饰|饰物|饰品|饰带|蝴蝶结|系带|发夹|胸针|纽扣|扣子|金扣|饰扣|宝石|吊坠|项链|铃铛",
+    "trim": r"发饰|头饰|装饰|饰物|饰品|饰带|蝴蝶结|系带|发夹|胸针|纽扣|扣子|金扣|饰扣|宝石|吊坠|项链|铃铛|毛球|绒球|发箍",
     "hair": r"头发|发丝|发束|刘海|辫|发尾|发梢|长发|鬓发|染发|[红蓝白黑金粉紫橙灰绿棕银]色?发",
     "arm": r"手臂|胳膊|手腕|上臂|小臂|手背|手指|手掌|肩膀|[左右]手|手肘",
     "leg": r"腿|膝|脚踝",
     "shoe": r"鞋|靴|袜",
-    "cloth": r"衣|裙|袖|领口|布料|面料|披风|服装|褶皱|荷叶边|腰封",
+    "cloth": r"衣|裙|袖|领口|布料|面料|披风|服装|褶皱|荷叶边|褶边|腰封",
     "extra": r"尾巴|挂件|吉祥物|宠物|飘浮物|附属物",
     "skin": r"皮肤|肤色|皮肉",
 }
@@ -120,6 +127,11 @@ def parse(text):
     preserved = " ".join(keep)
     actions = _terms(body, VERBS)
     targets = _terms(body, TARGETS)
+    detail = [name for name, (_, expr) in DETAILS.items() if re.search(expr, body)]
+    if len(detail) == 1:
+        kind, expr = DETAILS[detail[0]]
+        rest = re.sub(expr, "", body)
+        targets = list(dict.fromkeys([kind, *_terms(rest, TARGETS)]))
     roles = _terms(body, ROLES)
     exceptions = set(_terms(preserved, ROLES) + _terms(preserved, TARGETS))
     if "刘海" in preserved:
@@ -160,6 +172,8 @@ def parse(text):
     )
     side = sides[0] if len(sides) == 1 else None
     problems = []
+    if len(detail) > 1:
+        problems.append("multiple_subfeatures")
     if re.search(r"如果|除非|是否|假如|要是|的话|才(?:能|可)|一旦|看情况", clean):
         problems.append("conditional_request")
     if keep and not body:
@@ -226,6 +240,7 @@ def parse(text):
         problems.append("invalid_grid")
     return {
         "text": text,
+        **({"detail": detail[0]} if len(detail) == 1 else {}),
         "target_phrase": body,
         "keep_phrases": keep,
         "protect": sorted(exceptions),

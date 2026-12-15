@@ -55,6 +55,10 @@ def score(view, scene, questions):
         | layer_anatomy.STRAND
     )
     review |= add.astype("u2") << 8
+    if getattr(scene, "ownership", None) is not None:
+        # Only structured alternatives count. A parser disagreement by
+        # itself would flag large, otherwise unambiguous surfaces.
+        review[scene.ownership.veto] |= 1 << 12
     planes = {"material": scene.material, "part_id": scene.owners, "review": review, "paint": view["paint"]}
     updated = score_inspection.evaluate(
         view.report, dict(geometry, contacts=scene.rows), landmarks, planes, questions

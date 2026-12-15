@@ -18,13 +18,15 @@ from . import (
     layer_archive,
     layer_order,
     layer_vision,
+    material_ownership,
     reading_review,
 )
 from . import visible_parts as vp
 from .observe import digest, read, save, write
 from .reading_views import FAMILY_COLOURS
 
-VERSION = "local-surfaces-1"
+LEGACY = "local-surfaces-1"
+VERSION = "local-surfaces-2"
 FILES = (
     "owner.png",
     "material.png",
@@ -83,16 +85,35 @@ def _record_relationships(nodes, rows):
         ]
 
 
-def _export(folder, view, owners, material, flags, rows, arcs, nodes, bones, splits, geometry, ora):
+def _protection(view, flags, carrier, ownership):
+    """Retain a native shadow warning even if one flank was split off.
+
+    The changed surface no longer corroborates that warning, so it belongs
+    only in the veto. It cannot become evidence for the visible paint below.
+    """
+    block = (flags & (layer_anatomy.CHANGED | layer_anatomy.DISPUTED | layer_anatomy.HIDDEN)) != 0
+    block |= carrier == 2
+    inherited = None
+    if ownership is not None:
+        block |= ownership.veto
+        if np.any(flags & layer_anatomy.CHANGED):
+            native = layer_anatomy.light_carriers(view, view["part_id"])
+            inherited = (native == 2) & ~block
+            block |= inherited
+    return block, inherited
+
+
+def _export(
+    folder, view, owners, material, flags, rows, arcs, nodes, bones, splits, geometry, ora, ownership
+):
     _record_relationships(nodes, rows)
+    ownership.attach(nodes, owners)
     protected = layer_archive.guide_mask(owners.shape, arcs)
     flags[protected] |= layer_anatomy.HIDDEN
     layer_order.mark_seams(flags, owners, rows, max(2, round(view.width * 2.0)))
-    # Keep the new veto strictly additive. Never clear a veto or expand a native layer.
-    block = (flags & (layer_anatomy.CHANGED | layer_anatomy.DISPUTED | layer_anatomy.HIDDEN)) != 0
     carrier = layer_anatomy.light_carriers(view, owners)
     save(folder / "carrier_hint.png", carrier)
-    block |= carrier == 2
+    block, inherited = _protection(view, flags, carrier, ownership)
     for name, plane in [
         ("owner", owners),
         ("material", material),
@@ -157,11 +178,26 @@ def _export(folder, view, owners, material, flags, rows, arcs, nodes, bones, spl
             )
     return (
         layer_archive.export(folder / "visible.ora", view, owners, nodes, arcs) if ora else None,
-        {"lit": int(np.count_nonzero(carrier == 1)), "shade": int(np.count_nonzero(carrier == 2))},
+        {
+            "lit": int(np.count_nonzero(carrier == 1)),
+            "shade": int(np.count_nonzero(carrier == 2)),
+            "inherited_shadow_veto_only": 0 if inherited is None else int(inherited.sum()),
+        },
     )
 
 
-def build(source, inspection, output, *, audit=None, ora=False, budget=3, model=None, port=11434):
+def build(
+    source,
+    inspection,
+    output,
+    *,
+    audit=None,
+    ora=False,
+    budget=3,
+    model=None,
+    port=11434,
+    clothing_models=None,
+):
     output = Path(output)
     if output.exists():
         raise FileExistsError("Choose a new layer directory")
@@ -172,7 +208,8 @@ def build(source, inspection, output, *, audit=None, ora=False, budget=3, model=
     landmarks = read(view.folder / "landmarks.json")
     audit_hash = digest(Path(audit) / "review.json") if audit else None
     secondary = reading_review.load_review(view, audit)["structure"] if audit else {}
-    family, owners, flags, splits, bones, limbs = layer_anatomy.analyse(view, landmarks)
+    ownership = material_ownership.Ownership(clothing_models)
+    family, owners, flags, splits, bones, limbs = layer_anatomy.analyse(view, landmarks, ownership=ownership)
     nodes = layer_anatomy.inventory(view, family, owners, splits, bones, limbs)
     del limbs
     arcs = hidden_curves.build(view, geometry, family, owners, bones)
@@ -188,8 +225,9 @@ def build(source, inspection, output, *, audit=None, ora=False, budget=3, model=
                 item = cards[row["id"]]
                 row.update(vision_card=item["card"], vision_state=item["status"])
         layers, carriers = _export(
-            out, view, owners, family, flags, rows, arcs, nodes, bones, splits, geometry, ora
+            out, view, owners, family, flags, rows, arcs, nodes, bones, splits, geometry, ora, ownership
         )
+        ownership_report = ownership.save(out)
         files = {p.relative_to(out).as_posix(): digest(p) for p in sorted(out.rglob("*")) if p.is_file()}
         report = {
             "version": VERSION,
@@ -203,6 +241,7 @@ def build(source, inspection, output, *, audit=None, ora=False, budget=3, model=
             "spatial_order": "local contacts by fine grid cell",
             "material_names": vp.FAMILIES,
             "flags": layer_anatomy.FLAGS,
+            "ownership": ownership_report,
             "counts": {
                 "surfaces": len(nodes),
                 "split_surfaces": len(splits),
@@ -265,7 +304,7 @@ class LayerMap:
         self.stamp = digest(self.path / "scene.json")
         data = read(self.path / "scene.json")
         if (
-            data.get("version") != VERSION
+            data.get("version") not in (VERSION, LEGACY)
             or data.get("source_sha256") != view.source_hash
             or data.get("inspection_sha256") != view.stamp
             or data.get("size") != list(view.size)
@@ -274,6 +313,10 @@ class LayerMap:
         ):
             raise ValueError("Layer map is for a different image or reading")
         required = set(FILES)
+        if data["version"] == VERSION:
+            required.update(material_ownership.FILES)
+        elif "ownership" in data or any((self.path / p).exists() for p in material_ownership.FILES):
+            raise ValueError("Unexpected ownership record for a legacy layer map")
         if data["counts"]["colour_layers"] is not None:
             required.add("visible.ora")
         for name in data["files"]:
@@ -299,6 +342,11 @@ class LayerMap:
         ):
             raise ValueError("Layer dimensions changed")
         self.nodes = {r["id"]: r for r in read(self.path / "surfaces.json")["surfaces"]}
+        self.ownership = (
+            material_ownership.Ownership.load(self.path, view, self.material, data["ownership"])
+            if data["version"] == VERSION
+            else None
+        )
         relations = read(self.path / "relations.json")
         self.rows = relations["contacts"]
         self.hair = relations["hair_contacts"]
@@ -323,6 +371,13 @@ class LayerMap:
                 raise ValueError("Inconsistent visible coverage")
             source[key] = node["source_part"]
             material[key] = vp.FAMILIES.index(node["material"])
+            if self.ownership is not None:
+                if sum(node["appearance_pixels"].values()) != counts[key]:
+                    raise ValueError("Inconsistent appearance inventory")
+                for ref in node["support_candidates"] + node["attached_to"]:
+                    host = self.nodes.get(ref["surface"])
+                    if host is None or host["id"] == key or ref["class"] != host["material"]:
+                        raise ValueError("Invalid attachment host")
         if not np.array_equal(source[self.owners], self.view["part_id"]):
             raise ValueError("A virtual layer crossed the original segmentation")
         if np.any((self.owners > 0) & (material[self.owners] != self.material)):
@@ -331,12 +386,13 @@ class LayerMap:
             (self.flags & layer_anatomy.CHANGED) > 0, self.material != self.view["material"]
         ):
             raise ValueError("Missing change alert")
-        if not np.array_equal(
-            self.veto,
-            ((self.flags & (layer_anatomy.CHANGED | layer_anatomy.DISPUTED | layer_anatomy.HIDDEN)) != 0)
-            | (self.carrier == 2),
-        ):
+        required, self.inherited = _protection(self.view, self.flags, self.carrier, self.ownership)
+        if not np.array_equal(self.veto, required):
             raise ValueError("The layer veto changed")
+        if self.ownership is not None:
+            expected = 0 if self.inherited is None else int(self.inherited.sum())
+            if self.report["counts"]["light_carriers"]["inherited_shadow_veto_only"] != expected:
+                raise ValueError("Incorrect inherited shadow count")
         _check_cycles(self.rows)
         if len({r["id"] for r in self.rows}) != len(self.rows):
             raise ValueError("Duplicate contact IDs")
@@ -457,6 +513,9 @@ class LayerMap:
             "visible_flanks": {0: None, 1: "base", 2: "shadow"}[self.carrier[y, x]],
             "material": vp.FAMILIES[self.material[y, x]],
             "native_material": vp.FAMILIES[self.view["material"][y, x]],
+            "ownership": None if self.ownership is None else self.ownership.point(x, y),
+            "layer_veto": bool(self.veto[y, x]),
+            "inherited_shadow_veto_only": self.inherited is not None and bool(self.inherited[y, x]),
             "flags": [s for k, s in layer_anatomy.FLAGS.items() if self.flags[y, x] & k],
             "order_windows": nearby,
             "authorizes_edit": False,

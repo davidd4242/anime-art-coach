@@ -172,7 +172,14 @@ class Locator:
                     issues.append("tentative_local_order")
         verdict["scope"] = bbox(scope)
         picks, status = target_parts.candidates(
-            view, self.evidence, request, scope, self.guard, point=opts["point"], limit=opts["limit"]
+            view,
+            self.evidence,
+            request,
+            scope,
+            self.guard,
+            point=opts["point"],
+            limit=opts["limit"],
+            layers=self.layers,
         )
         if registration and registration.get("ring") and registration["ring"]["clipped"]:
             issues.append("partial_ring")
@@ -181,6 +188,12 @@ class Locator:
             for item, choice in zip(verdict["candidates"], picks, strict=True):
                 item["surfaces"] = np.unique(self.layers.owners[choice.sl][choice.mask]).tolist()
                 item["layer_veto_pixels"] = int(self.layers.veto[choice.sl][choice.mask].sum())
+                if self.layers.ownership is not None:
+                    x, y = choice.anchor
+                    item["owner_at_anchor"] = {
+                        "visible_class": self.layers.nodes[int(self.layers.owners[y, x])]["material"],
+                        **self.layers.ownership.point(x, y),
+                    }
         verdict["status"] = "needs_clarification" if issues else status
         return verdict, picks, scope
 

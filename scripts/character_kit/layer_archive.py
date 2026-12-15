@@ -88,6 +88,17 @@ def export(path, view, owners, nodes, arcs):
             if key not in planes:
                 planes[key] = ET.SubElement(visible, "stack", name=FAMILIES[key], isolation="isolate")
             title = f"{code:04d}  {FAMILIES[key]}"
+            detail = {
+                "pleated_panel": "头饰褶边",
+                "hanging_detail": "悬挂绒球",
+                "nested_detail": "嵌套饰件",
+                "exposed_skin": "绑带间皮肤",
+                "legwear": "袜身",
+            }.get(node.get("attachment_type"))
+            if detail:
+                title += " · " + detail
+            if node.get("source_part", code) != code:
+                title += " · 归属待核"
             parent = ET.SubElement(planes[key], "stack", name=title, isolation="isolate")
             sl = slices[code - 1]
             selected = (owners[sl] == code) & (original[sl][:, :, 3] != 0)
