@@ -314,7 +314,15 @@ def local_dag(rows):
             by_grid[row["grid"]].append(row)
     for items in by_grid.values():
         adjacency = defaultdict(set)
-        for row in sorted(items, key=lambda r: (-r["margin"], -r["samples"], r["id"])):
+        for row in sorted(
+            items,
+            key=lambda r: (
+                bool(r.get("recovered") or r.get("bank_review")),
+                -r["margin"],
+                -r["samples"],
+                r["id"],
+            ),
+        ):
             a, b = row["front"], row["back"]
             pending = [b]
             reached = set()

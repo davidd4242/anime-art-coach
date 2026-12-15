@@ -8,6 +8,8 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 ## Character and rendering studies
 
+[Round 20 · Boundary review](docs/BOUNDARIES.md) reuses a verified scene to check local material conflicts and occlusion. The resulting native masks retain prior protections. Two-hop hypotheses stay separate from direct evidence.
+
 [Round 19 · Visible ownership](docs/OWNERSHIP.md#visible-ownership) distinguishes the visible class, estimated appearance and possible support of a detail. An optional local clothing parser provides a second reading. Disputed pixels stay protected.
 
 [Visible surfaces and local occlusion](docs/VISIBLE-LAYERS.md#visible-surfaces-and-local-occlusion) adds an OpenRaster export, local occlusion evidence, two-point queries and optional local visual review. Hidden curves remain separate from visible artwork.

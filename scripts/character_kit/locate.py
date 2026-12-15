@@ -188,6 +188,10 @@ class Locator:
             for item, choice in zip(verdict["candidates"], picks, strict=True):
                 item["surfaces"] = np.unique(self.layers.owners[choice.sl][choice.mask]).tolist()
                 item["layer_veto_pixels"] = int(self.layers.veto[choice.sl][choice.mask].sum())
+                if self.layers.boundaries is not None:
+                    item["boundary_warnings"] = self.layers.boundaries.point(*choice.anchor)
+                    signals = self.layers.boundaries.signals[choice.sl]
+                    item["boundary_review_pixels"] = int(np.count_nonzero(signals[choice.mask]))
                 if self.layers.ownership is not None:
                     x, y = choice.anchor
                     item["owner_at_anchor"] = {

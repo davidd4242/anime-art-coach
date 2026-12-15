@@ -156,6 +156,8 @@ class Ownership:
             if field.shape != family.shape or field.dtype != np.dtype(dtype):
                 raise ValueError("Invalid native ownership plane")
         model = info["model_sha256"]
+        obj.model_hash = model
+        obj.work_shape = tuple(info["working_size"][::-1])
         if (
             info["version"] != VERSION
             or info.get("authorizes_edit") is not False

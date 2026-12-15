@@ -59,6 +59,12 @@ def score(view, scene, questions):
         # Only structured alternatives count. A parser disagreement by
         # itself would flag large, otherwise unambiguous surfaces.
         review[scene.ownership.veto] |= 1 << 12
+    if getattr(scene, "boundaries", None) is not None:
+        from character_kit.boundary_fields import AMBIGUOUS
+
+        # A soft fringe is conservatively blocked, but without a physical
+        # reason it is not evidence that an ownership mistake was detected.
+        review[(scene.boundaries.signals & (255 ^ AMBIGUOUS)) != 0] |= 1 << 14
     planes = {"material": scene.material, "part_id": scene.owners, "review": review, "paint": view["paint"]}
     updated = score_inspection.evaluate(
         view.report, dict(geometry, contacts=scene.rows), landmarks, planes, questions

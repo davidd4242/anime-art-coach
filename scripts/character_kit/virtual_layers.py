@@ -13,6 +13,8 @@ from PIL import Image, ImageDraw, ImageFont
 from studio_grid import expand
 
 from . import (
+    adaptive_order,
+    boundary_review,
     hidden_curves,
     layer_anatomy,
     layer_archive,
@@ -104,7 +106,20 @@ def _protection(view, flags, carrier, ownership):
 
 
 def _export(
-    folder, view, owners, material, flags, rows, arcs, nodes, bones, splits, geometry, ora, ownership
+    folder,
+    view,
+    owners,
+    material,
+    flags,
+    rows,
+    arcs,
+    nodes,
+    bones,
+    splits,
+    geometry,
+    ora,
+    ownership,
+    boundaries,
 ):
     _record_relationships(nodes, rows)
     ownership.attach(nodes, owners)
@@ -114,6 +129,8 @@ def _export(
     carrier = layer_anatomy.light_carriers(view, owners)
     save(folder / "carrier_hint.png", carrier)
     block, inherited = _protection(view, flags, carrier, ownership)
+    if boundaries is not None:
+        block |= boundaries.veto
     for name, plane in [
         ("owner", owners),
         ("material", material),
@@ -197,23 +214,47 @@ def build(
     model=None,
     port=11434,
     clothing_models=None,
+    previous=None,
+    refine=False,
 ):
     output = Path(output)
     if output.exists():
         raise FileExistsError("Choose a new layer directory")
     if model and not budget:
         raise ValueError("Set a positive review budget for local vision")
+    if refine:
+        if previous is not None:
+            raise ValueError("Choose a saved scene or a new one")
+        output.parent.mkdir(exist_ok=True, parents=True)
+        with TemporaryDirectory(dir=output.parent, prefix=".initial-") as stage:
+            scene = Path(stage) / "scene"
+            build(source, inspection, scene, audit=audit, clothing_models=clothing_models, budget=0)
+            return build(
+                source, inspection, output, previous=scene, ora=ora, budget=budget, model=model, port=port
+            )
+    if previous is not None and (audit or clothing_models):
+        raise ValueError("A saved scene already binds its audit and clothing opinion")
     view = reading_review.Reading(source, inspection)
     geometry = read(view.folder / "structure.json")
     landmarks = read(view.folder / "landmarks.json")
     audit_hash = digest(Path(audit) / "review.json") if audit else None
     secondary = reading_review.load_review(view, audit)["structure"] if audit else {}
-    ownership = material_ownership.Ownership(clothing_models)
-    family, owners, flags, splits, bones, limbs = layer_anatomy.analyse(view, landmarks, ownership=ownership)
-    nodes = layer_anatomy.inventory(view, family, owners, splits, bones, limbs)
-    del limbs
-    arcs = hidden_curves.build(view, geometry, family, owners, bones)
-    rows = layer_order.build(view, geometry, landmarks, family, owners, nodes, arcs, secondary)
+    boundaries = None
+    if previous is None:
+        ownership = material_ownership.Ownership(clothing_models)
+        family, owners, flags, splits, bones, limbs = layer_anatomy.analyse(
+            view, landmarks, ownership=ownership
+        )
+        nodes = layer_anatomy.inventory(view, family, owners, splits, bones, limbs)
+        del limbs
+        arcs = hidden_curves.build(view, geometry, family, owners, bones)
+        rows = layer_order.build(view, geometry, landmarks, family, owners, nodes, arcs, secondary)
+    else:
+        prior = LayerMap(view, previous)
+        audit_hash = prior.report["review_sha256"]
+        family, owners, flags, splits, bones, nodes, arcs, rows, ownership, boundaries = (
+            boundary_review.refine(view, prior, landmarks)
+        )
     output.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory(dir=output.parent, prefix=".layers-") as base:
         out = Path(base) / "result"
@@ -225,12 +266,29 @@ def build(
                 item = cards[row["id"]]
                 row.update(vision_card=item["card"], vision_state=item["status"])
         layers, carriers = _export(
-            out, view, owners, family, flags, rows, arcs, nodes, bones, splits, geometry, ora, ownership
+            out,
+            view,
+            owners,
+            family,
+            flags,
+            rows,
+            arcs,
+            nodes,
+            bones,
+            splits,
+            geometry,
+            ora,
+            ownership,
+            boundaries,
         )
         ownership_report = ownership.save(out)
+        extra = {}
+        if boundaries is not None:
+            extra["boundary_review"] = boundaries.save(out, view, owners, rows)
         files = {p.relative_to(out).as_posix(): digest(p) for p in sorted(out.rglob("*")) if p.is_file()}
         report = {
-            "version": VERSION,
+            "version": boundary_review.VERSION if boundaries is not None else VERSION,
+            **extra,
             "read_only": True,
             "authorizes_edit": False,
             "size": list(view.size),
@@ -264,9 +322,20 @@ def build(
             "files": files,
         }
         write(out / "scene.json", report)
+        if previous is not None:
+            from .boundary_contract import validate_upgrade
+
+            # Enforce the parent contract against *decoded* output before
+            # publishing the directory. A stale mask cannot be confirmed.
+            validate_upgrade(prior, LayerMap(view, out), view)
         view.check()
         if audit and digest(Path(audit) / "review.json") != audit_hash:
             raise ValueError("Review changed while reading")
+        if previous is not None and (
+            digest(prior.path / "scene.json") != boundaries.stamp
+            or any(digest(prior.path / path) != expected for path, expected in prior.report["files"].items())
+        ):
+            raise ValueError("Previous scene changed while reading")
         if output.exists():
             raise FileExistsError("Layer directory appeared during processing")
         out.rename(output)
@@ -304,7 +373,7 @@ class LayerMap:
         self.stamp = digest(self.path / "scene.json")
         data = read(self.path / "scene.json")
         if (
-            data.get("version") not in (VERSION, LEGACY)
+            data.get("version") not in (VERSION, LEGACY, boundary_review.VERSION)
             or data.get("source_sha256") != view.source_hash
             or data.get("inspection_sha256") != view.stamp
             or data.get("size") != list(view.size)
@@ -313,7 +382,11 @@ class LayerMap:
         ):
             raise ValueError("Layer map is for a different image or reading")
         required = set(FILES)
-        if data["version"] == VERSION:
+        if data["version"] == boundary_review.VERSION:
+            required.update(boundary_review.FILES)
+        elif "boundary_review" in data or any((self.path / n).exists() for n in boundary_review.FILES):
+            raise ValueError("Missing boundary review receipt")
+        if data["version"] != LEGACY:
             required.update(material_ownership.FILES)
         elif "ownership" in data or any((self.path / p).exists() for p in material_ownership.FILES):
             raise ValueError("Unexpected ownership record for a legacy layer map")
@@ -344,13 +417,17 @@ class LayerMap:
         self.nodes = {r["id"]: r for r in read(self.path / "surfaces.json")["surfaces"]}
         self.ownership = (
             material_ownership.Ownership.load(self.path, view, self.material, data["ownership"])
-            if data["version"] == VERSION
+            if data["version"] != LEGACY
             else None
         )
         relations = read(self.path / "relations.json")
         self.rows = relations["contacts"]
         self.hair = relations["hair_contacts"]
         self.arcs = read(self.path / "bridges.json")
+        self.boundaries = (
+            boundary_review.Review.load(self) if data["version"] == boundary_review.VERSION else None
+        )
+        self.routes = self.boundaries.routes if self.boundaries is not None else []
         self.validate()
 
     def validate(self):
@@ -387,6 +464,8 @@ class LayerMap:
         ):
             raise ValueError("Missing change alert")
         required, self.inherited = _protection(self.view, self.flags, self.carrier, self.ownership)
+        if self.boundaries is not None:
+            required |= self.boundaries.veto
         if not np.array_equal(self.veto, required):
             raise ValueError("The layer veto changed")
         if self.ownership is not None:
@@ -458,6 +537,8 @@ class LayerMap:
             if gap <= limit:
                 nearby.append((gap, link))
         if not nearby:
+            if not hair and self.routes:
+                return adaptive_order.indirect_query(self, answer, owners, [tx, ty], limit)
             return dict(answer, reason="no_local_contact")
         nearby.sort(key=lambda item: item[0])
         distance, link = nearby[0]
@@ -515,6 +596,7 @@ class LayerMap:
             "native_material": vp.FAMILIES[self.view["material"][y, x]],
             "ownership": None if self.ownership is None else self.ownership.point(x, y),
             "layer_veto": bool(self.veto[y, x]),
+            "boundary_warnings": self.boundaries.point(x, y) if self.boundaries is not None else [],
             "inherited_shadow_veto_only": self.inherited is not None and bool(self.inherited[y, x]),
             "flags": [s for k, s in layer_anatomy.FLAGS.items() if self.flags[y, x] & k],
             "order_windows": nearby,
@@ -522,7 +604,9 @@ class LayerMap:
         }
 
 
-def verify(source, inspection, folder, points=(), pairs=()):
+def verify(source, inspection, folder, points=(), pairs=(), *, previous=None, risks=0):
+    if type(risks) is not int or not 0 <= risks <= 20:
+        raise ValueError("Choose 0 to 20 local review items")
     view = reading_review.Reading(source, inspection)
     model = LayerMap(view, folder)
     layers = model.report["counts"]["colour_layers"]
@@ -536,5 +620,19 @@ def verify(source, inspection, folder, points=(), pairs=()):
         "points": [model.point(x, y) for x, y in points],
         "pairs": [model.pair(*coords) for coords in pairs],
     }
+    if previous is not None:
+        from .boundary_contract import validate_upgrade
+
+        result["upgrade"] = validate_upgrade(LayerMap(view, previous), model, view)
+    if risks:
+        if model.boundaries is None:
+            raise ValueError("Use review-boundaries before requesting local alerts")
+        first, extras = {}, []
+        for case in model.boundaries.regions:
+            if case["surface"] in first:
+                extras.append(case)
+            else:
+                first[case["surface"]] = case
+        result["risks"] = (list(first.values()) + extras)[:risks]
     view.check()
     return result

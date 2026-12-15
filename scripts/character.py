@@ -79,8 +79,20 @@ def parser():
     )
     p.add_argument("--local-vision", help="可选，明确安装在本机的 Ollama 视觉模型及标签")
     p.add_argument("--vision-port", type=int, default=11434, help="仅连接 127.0.0.1")
+    p.add_argument("--review-boundaries", action="store_true", help="一次读图后继续做局部归属与交界复核")
+    p = action("review-boundaries", "从已经核对的第二版图层复核交界，沿用原始保护和识别结果")
+    arguments(p, "source", "inspection", "layer_map", "output")
+    p.add_argument("--ora", action="store_true", help="按复核结果导出可见色层")
     p = action("verify-layers", "核验局部关系、曲线遮挡和实际 ORA 图层，可同时查看原生点")
     arguments(p, "source", "inspection", "layer_map")
+    p.add_argument("--previous", type=Path, help="复核前的第二版图层，核对既有保护和新改判")
+    p.add_argument(
+        "--risks",
+        type=int,
+        default=0,
+        metavar="N",
+        help="查看前 N 处交界风险，最多 20 处，每个部件优先展示一处",
+    )
     p.add_argument("--point", nargs=2, action="append", default=[], type=int, metavar=("X", "Y"))
     p.add_argument(
         "--pair",
@@ -252,11 +264,17 @@ def parser():
 
 def run(a):
     cmd = a.command
-    if cmd in ("read-layers", "verify-layers"):
+    if cmd in ("read-layers", "verify-layers", "review-boundaries"):
         from character_kit import virtual_layers
 
         if cmd == "verify-layers":
-            return virtual_layers.verify(a.source, a.inspection, a.layer_map, a.point, a.pair)
+            return virtual_layers.verify(
+                a.source, a.inspection, a.layer_map, a.point, a.pair, previous=a.previous, risks=a.risks
+            )
+        if cmd == "review-boundaries":
+            return virtual_layers.build(
+                a.source, a.inspection, a.output, previous=a.layer_map, budget=0, ora=a.ora
+            )
         return virtual_layers.build(
             a.source,
             a.inspection,
@@ -267,6 +285,7 @@ def run(a):
             model=a.local_vision,
             port=a.vision_port,
             clothing_models=a.clothing_models,
+            refine=a.review_boundaries,
         )
     if cmd == "review-lights":
         from character_kit import light_review
