@@ -63,6 +63,35 @@ def parser():
     p = action("paint-stability", "可选半尺寸复读，只标出与原图分色不同的位置", models=True)
     arguments(p, "source", "inspection", "output")
     p.add_argument("--point", nargs=2, action="append", default=[], type=int, metavar=("X", "Y"))
+    p = action("review-reading", "独立复核部位与笔触，区分保护、待复核和疑似异常", models=True)
+    arguments(p, "source", "inspection", "output")
+    p.add_argument("--point", nargs=2, action="append", default=[], type=int, metavar=("X", "Y"))
+    p.add_argument("--half-inspection", type=Path, help="复用以相同权重读取的线性预乘半尺寸记录")
+    for name, title in [
+        ("locate", "用文字、截图和圈图定位原稿，生成只读候选"),
+        ("confirm-location", "按指定编号复算一个已核对的精确选区，不修改原图"),
+    ]:
+        p = action(name, title)
+        arguments(p, "source", "inspection")
+        if name == "confirm-location":
+            arguments(p, "location")
+            p.add_argument("--candidate", required=True, help="确认的候选编号，例如 C01")
+            p.add_argument("--confirm-light-mark", action="store_true", help="已单独确认这一条孤立亮纹")
+        else:
+            p.add_argument("--text", default="", help="指定一个目标及保留项，方向以画面或角色为准")
+            p.add_argument("--point", nargs=2, type=int, metavar=("X", "Y"), help="原图像素")
+            p.add_argument("--grid", help="原图网格，例如 B2.a4")
+            p.add_argument("--marked", action="store_true", help="截图带有一个手绘彩色圈")
+            p.add_argument("--window", nargs=4, type=int, help="截图内的内容窗口，左上右下")
+            p.add_argument("--circle", nargs=3, type=float, metavar=("X", "Y", "R"))
+            p.add_argument("--ellipse", nargs=4, type=float, metavar=("X", "Y", "RX", "RY"))
+            p.add_argument("--viewport", nargs=4, type=int, help="已知视口在原稿的范围，左上右下")
+            p.add_argument("--screen-size", nargs=2, type=int, metavar=("W", "H"))
+            p.add_argument("--limit", type=int, default=6, help="最多显示的候选数，1 到 16")
+        arguments(p, "output")
+        p.add_argument("--shot", type=Path, help="局部截图或带圈截图")
+        p.add_argument("--audit", type=Path, help="相同图和读图记录的 review-reading 结果")
+        p.add_argument("--protect", type=Path, help="上一轮保护记录或原尺寸黑白保护区")
     p = action("recheck", "核对单次回贴后重新读图，拒绝旧蒙版、越界和透明度变化", models=True)
     arguments(p, "before", "inspection", "selection", "repair", "output")
     p.add_argument("--protect", type=Path, help="已确认的上一轮复核目录，或原尺寸黑白保护区")
@@ -193,6 +222,46 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd in ("locate", "confirm-location"):
+        from character_kit import locate
+
+        if cmd == "locate":
+            options = locate.options(
+                a.text,
+                point=a.point,
+                grid=a.grid,
+                circle=a.circle,
+                ellipse=a.ellipse,
+                viewport=a.viewport,
+                screen_size=a.screen_size,
+                marked=a.marked,
+                window=a.window,
+                limit=a.limit,
+            )
+            picker = locate.Locator(a.source, a.inspection, audit=a.audit, protect=a.protect)
+            return picker.run(a.output, options, a.shot)
+        return locate.confirm(
+            a.source,
+            a.inspection,
+            a.location,
+            a.output,
+            candidate=a.candidate,
+            shot=a.shot,
+            audit=a.audit,
+            protect=a.protect,
+            confirm_light=a.confirm_light_mark,
+        )
+    if cmd == "review-reading":
+        from character_kit import reading_review
+
+        return reading_review.run(
+            a.source,
+            a.inspection,
+            a.output,
+            a.models,
+            points=a.point,
+            cached=a.half_inspection,
+        )
     if cmd == "paint-stability":
         from character_kit.paint_stability import audit
 

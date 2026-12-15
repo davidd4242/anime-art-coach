@@ -1,0 +1,321 @@
+"""Read-only candidate previews and an explicit, source-bound confirmation step."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from studio_grid import expand
+
+from . import reading_review as review
+from . import recheck, repair, target_parts, target_view, target_words
+from .observe import digest, read, save, write
+from .pieces import bbox
+
+VERSION = "location-1"
+
+
+def options(
+    text="",
+    *,
+    point=None,
+    grid=None,
+    circle=None,
+    ellipse=None,
+    viewport=None,
+    screen_size=None,
+    marked=False,
+    window=None,
+    limit=6,
+):
+    if type(limit) is not int or not 1 <= limit <= 16:
+        raise ValueError("Choose between 1 and 16 displayed candidates")
+    return {
+        "text": text,
+        "point": point,
+        "grid": grid,
+        "circle": circle,
+        "ellipse": ellipse,
+        "viewport": viewport,
+        "screen_size": screen_size,
+        "marked": marked,
+        "window": window,
+        "limit": limit,
+    }
+
+
+def _guard_hash(folder, filename):
+    if folder is None:
+        return None
+    return digest(Path(folder) / filename)
+
+
+def _constraint_errors(request, opts, shot):
+    problems = list(request["unresolved"])
+    if opts["grid"] and request["grid"] and opts["grid"] != request["grid"]:
+        problems.append("conflicting_grids")
+    if not request["target"] and not request["role"]:
+        if not any([shot, opts["circle"], opts["ellipse"], opts["point"], opts["grid"], request["grid"]]):
+            problems.append("no_supported_target")
+        elif request["action"] != "locate":
+            problems.append("unknown_edit_target")
+    return problems
+
+
+def _describe(view, result, candidate, index):
+    data = review.facts(view, result, *candidate.anchor)
+    sl = candidate.sl
+    ids = view["part_id"][sl][candidate.mask]
+    unique = np.unique(ids).tolist()
+    prior = view["review"][sl][candidate.mask]
+    alert = result["priority"][sl][candidate.mask]
+    record = {
+        "id": f"C{index:02d}",
+        "index": index,
+        "kind": candidate.kind,
+        "anchor": data,
+        "part_ids": unique,
+        "box": candidate.box,
+        "crop": list(expand(candidate.box, view.size, 0.25)),
+        "pixels": candidate.area,
+        "with_review_flags": int(np.count_nonzero(prior)),
+        "priority_pixels": int(np.count_nonzero(alert)),
+        "stroke": candidate.stroke,
+    }
+    return record
+
+
+class Locator:
+    """Verified inputs and cached planes. Every submitted instruction gets a distinct record."""
+
+    def __init__(self, source, atlas, *, audit=None, protect=None):
+        self.view = review.Reading(source, atlas)
+        self.audit = audit
+        self.protect = protect
+        self.audit_hash = _guard_hash(audit, "review.json")
+        self.evidence = review.load_review(self.view, audit) if audit else review.analyse(self.view)
+        self.guard, self.guard_hash = recheck.protection(protect, source, atlas, self.view.size[::-1])
+
+    def plan(self, opts, shot=None):
+        view = self.view
+        request = target_words.parse(opts["text"])
+        issues = _constraint_errors(request, opts, shot)
+        verdict = {
+            "version": VERSION,
+            "source_sha256": view.source_hash,
+            "inspection_sha256": view.stamp,
+            "audit_sha256": self.audit_hash,
+            "protection_sha256": self.guard_hash,
+            "size": list(view.size),
+            "options": opts,
+            "instruction": request,
+            "registration": None,
+            "scope": None,
+            "candidates": [],
+            "issues": issues,
+            "read_only": True,
+            "authorizes_edit": False,
+        }
+        if set(issues) - {"unspecified_left_right"}:
+            verdict["status"] = "needs_clarification"
+            return verdict, [], None
+        hints = {
+            k: opts[k] for k in ("point", "circle", "ellipse", "viewport", "screen_size", "marked", "window")
+        }
+        state, registration, scope = target_view.prepare(
+            view, grid=opts["grid"] or request["grid"], shot=shot, **hints
+        )
+        verdict["registration"] = registration
+        if state != "matched":
+            verdict["status"] = state
+            return verdict, [], None
+        verdict["scope"] = bbox(scope)
+        picks, status = target_parts.candidates(
+            view, self.evidence, request, scope, self.guard, point=opts["point"], limit=opts["limit"]
+        )
+        if registration and registration.get("ring") and registration["ring"]["clipped"]:
+            issues.append("partial_ring")
+        verdict["candidates"] = [_describe(view, self.evidence, c, n) for n, c in enumerate(picks, 1)]
+        verdict["status"] = "needs_clarification" if issues else status
+        return verdict, picks, scope
+
+    def run(self, output, opts, shot=None):
+        output = Path(output)
+        if output.exists():
+            raise FileExistsError("Choose a new candidate directory")
+        verdict, items, scope = self.plan(opts, shot)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=output.parent, prefix=".locate-") as d:
+            folder = Path(d) / "preview"
+            folder.mkdir()
+            if scope is not None:
+                _draw(folder, self.view, verdict, items, scope)
+            verdict["files"] = {f.name: digest(f) for f in sorted(folder.iterdir())}
+            self.view.check()
+            write(folder / "location.json", verdict)
+            if output.exists():
+                raise FileExistsError("Location destination appeared")
+            folder.rename(output)
+        return verdict
+
+
+def _index(shape, items):
+    index = np.zeros(shape, "u1")
+    for n, entry in enumerate(items, 1):
+        if np.any(index[entry.sl][entry.mask]):
+            raise ValueError("Ambiguous candidate overlap")
+        index[entry.sl][entry.mask] = n
+    return index
+
+
+def _draw(folder, view, verdict, items, scope):
+    w, h = view.size
+    index = _index((h, w), items)
+    save(folder / "candidate_id.png", index)
+    save(folder / "scope.png", np.uint8(scope) * 255)
+    preview = Image.fromarray(view.raw)
+    preview.thumbnail((1420, 1800), Image.Resampling.LANCZOS)
+    plate = Image.new("RGB", preview.size, "#ecf1f3")
+    plate.paste(preview, mask=preview.getchannel("A"))
+    sx, sy = plate.width / w, plate.height / h
+    draw = ImageDraw.Draw(plate)
+    font = ImageFont.load_default(size=17)
+    for row, item in zip(verdict["candidates"], items, strict=True):
+        l, t, r, b = item.box
+        outline = (round(l * sx), round(t * sy), round(r * sx), round(b * sy))
+        draw.rectangle(outline, outline="#0b796c", width=2)
+        x = max(0, min(plate.width - 45, outline[0]))
+        y = max(0, min(plate.height - 24, outline[1] - 22))
+        draw.rectangle((x, y, x + 44, y + 21), fill="#13364b")
+        draw.text((x + 4, y + 1), row["id"], font=font, fill="white")
+        left, top, right, bottom = row["crop"]
+        trim = view.raw[top:bottom, left:right].copy()
+        region = index[top:bottom, left:right] == row["index"]
+        trim[region, :3] = [20, 171, 142]
+        save(folder / (row["id"] + ".png"), trim)
+    plate.save(folder / "preview.png")
+
+
+def _scanlines(item):
+    """Exact local bitmap including holes, encoded as ordered [y, x0, x1) intervals."""
+    l, t, _, _ = item.box
+    padded = np.pad(item.mask, ((0, 0), (1, 1)))
+    ys, xs = np.nonzero(padded[:, 1:] != padded[:, :-1])
+    return np.column_stack((ys[::2] + t, xs[::2] + l, xs[1::2] + l)).tolist()
+
+
+def _spec(view, record, item, row, *, confirm_light):
+    intent = record["instruction"]
+    if intent["action"] == "locate" or not intent["target"]:
+        raise ValueError("A read-only query cannot become a repair request")
+    if len(row["part_ids"]) != 1:
+        raise ValueError("Choose one visible part")
+    if row["pixels"] > max(128, round(view.size[0] * view.size[1] * 0.035)):
+        raise ValueError("Narrow the target to a local detail")
+    if not item.stroke and not any(
+        [
+            intent["role"],
+            record["registration"],
+            record["options"]["circle"],
+            record["options"]["ellipse"],
+            record["options"]["point"],
+        ]
+    ):
+        raise ValueError("Narrow the material with a visual cue or a paint role")
+    l, t, r, b = item.box
+    region = {
+        "id": row["id"],
+        "part_ids": row["part_ids"],
+        "clip_runs": _scanlines(item),
+        "polygons": [[[l, t], [r - 1, t], [r - 1, b - 1], [l, b - 1]]],
+    }
+    if item.stroke:
+        if (
+            not confirm_light
+            or item.stroke["decision"] != "suspect"
+            or item.stroke["partial"]
+            or item.stroke["family"] != "hair"
+            or not item.stroke["single_part"]
+        ):
+            raise ValueError("A complete, explicitly confirmed, isolated hair mark is required")
+        # The exported review is a convenience for browsing. Recheck the
+        # physical stroke on the verified original before unblocking it.
+        current = review.analyse(view)
+        x, y = item.anchor
+        number = int(current["stroke_id"][y, x])
+        if (
+            not number
+            or current["strokes"][number - 1]["decision"] != "suspect"
+            or not np.array_equal(current["stroke_id"][item.sl] == number, item.mask)
+        ):
+            raise ValueError("This stroke is not independently supported on the original")
+        region["confirm_light_mark"] = True
+        region["colour_seed"] = {"xy": item.anchor, "delta_e76": 6.0}
+    elif confirm_light:
+        raise ValueError("Only a supported isolated light mark can use this option")
+    if intent["colour_spot"]:
+        region["colour_seed"] = {"xy": item.anchor, "delta_e76": 6.0}
+    if intent["target"] == "hair" and not item.stroke:
+        locks = np.unique(view["lock_id"][item.sl][item.mask])
+        if len(locks) != 1 or not locks[0]:
+            raise ValueError("Select a single visible lock")
+        region["lock_ids"] = locks.tolist()
+    return {
+        "source_sha256": view.source_hash,
+        "inspection_sha256": view.stamp,
+        "size": list(view.size),
+        "instruction": intent["text"],
+        "regions": [region],
+    }
+
+
+def confirm(
+    source, atlas, folder, output, *, candidate, shot=None, audit=None, protect=None, confirm_light=False
+):
+    """Recompute the chosen mask. An ordinal alone never authorizes another version."""
+    folder, output = Path(folder), Path(output)
+    if output.exists():
+        raise FileExistsError("Choose a new selection directory")
+    stamp = digest(folder / "location.json")
+    record = read(folder / "location.json")
+    if record.get("status") not in ("needs_confirmation", "needs_choice") or record.get("issues"):
+        raise ValueError("Resolve the request or identify one unambiguous screenshot first")
+    picker = Locator(source, atlas, audit=audit, protect=protect)
+    pending, items, scope = picker.plan(record["options"], shot)
+    if pending != {k: v for k, v in record.items() if k != "files"}:
+        raise ValueError("The instruction, inputs or candidate ranking changed")
+    files = {"candidate_id.png", "scope.png", "preview.png"} | {
+        v["id"] + ".png" for v in pending["candidates"]
+    }
+    if set(record["files"]) != files or any(digest(folder / n) != record["files"][n] for n in files):
+        raise ValueError("A candidate mask or preview changed")
+    view = picker.view
+    if not np.array_equal(np.uint8(scope) * 255, review.plane(folder / "scope.png")):
+        raise ValueError("Screenshot or circle boundary changed")
+    if not np.array_equal(_index(view.size[::-1], items), review.plane(folder / "candidate_id.png")):
+        raise ValueError("The stored candidate pixels differ from the replay")
+    chosen = [(r, item) for r, item in zip(pending["candidates"], items, strict=True) if r["id"] == candidate]
+    if not chosen:
+        raise ValueError("Unknown candidate identifier")
+    row, item = chosen[0]
+    spec = _spec(view, pending, item, row, confirm_light=confirm_light)
+    spec["location_sha256"] = stamp
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent, prefix=".confirm-") as temp:
+        base = Path(temp)
+        selection = base / "selection"
+        write(base / "decision.json", spec)
+        req = repair.make_request(
+            source, base / "decision.json", selection, inspection=atlas, protect=protect
+        )
+        expected = np.zeros(view.size[::-1], bool)
+        expected[item.sl] = item.mask
+        if not np.array_equal(review.plane(selection / "allowed.png") > 0, expected):
+            raise ValueError("Protection would change this selection. Narrow and review it first")
+        view.check()
+        if output.exists() or digest(folder / "location.json") != stamp:
+            raise ValueError("Selection destination or preview changed")
+        selection.rename(output)
+    return req

@@ -11,6 +11,23 @@ from .observe import digest, read, rgba, save, write
 from .pieces import bbox, poly
 
 
+def _clip_to_runs(mark, runs):
+    """Intersect a polygon with reviewed scanlines, preserving holes and one-pixel edges."""
+    if not isinstance(runs, list) or not runs:
+        raise ValueError("The exact target needs nonempty horizontal runs")
+    result = np.zeros_like(mark)
+    last = (-1, 0)
+    for row in runs:
+        if not isinstance(row, list) or len(row) != 3 or any(type(v) is not int for v in row):
+            raise ValueError("Use integer [y, left, right) scanlines")
+        y, left, right = row
+        if (y, left) < last or not (0 <= y < mark.shape[0] and 0 <= left < right <= mark.shape[1]):
+            raise ValueError("Out of bounds, overlapping or unordered scanlines")
+        result[y, left:right] = mark[y, left:right]
+        last = (y, right)
+    return result
+
+
 def _colour_component(raw, mark, seed):
     """Intersect a scoped target with one connected area of similar visible colour.
 
@@ -104,6 +121,10 @@ def make_request(source, review, output, *, layers=None, inspection=None, protec
         mark = np.zeros_like(allowed)
         for area in part["polygons"]:
             mark |= mask_for(area)
+        if "clip_runs" in part:
+            if inspection is None:
+                raise ValueError("Use --inspection for an exact location")
+            mark = _clip_to_runs(mark, part["clip_runs"])
         requested |= mark
         if scope_check is not None:
             mark &= ~excluded
