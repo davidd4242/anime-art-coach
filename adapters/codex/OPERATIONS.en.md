@@ -1,5 +1,7 @@
 # Codex operating guide
 
+For a merged object or unresolved seam, follow [semantic review](../../docs/SEMANTIC-REVIEW.md#english). When authorized, inspect the cropped cards here, fill the bound response file and apply it. No separate API key or hand annotation is needed. Keep local-only artwork on the offline route. Do not read answer keys to supply visual decisions.
+
 [简体中文](OPERATIONS.md) · English
 
 For local overlap or an editable OpenRaster file, reuse the verified original inventory as described in [visible surfaces](../../docs/VISIBLE-LAYERS.md#visible-surfaces-and-local-occlusion). Keep inferred paths separate. Use only trusted local visual review for private inputs and keep the same layer map through confirmation.

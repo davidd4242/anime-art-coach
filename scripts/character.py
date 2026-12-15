@@ -83,9 +83,35 @@ def parser():
     p = action("review-boundaries", "从已经核对的第二版图层复核交界，沿用原始保护和识别结果")
     arguments(p, "source", "inspection", "layer_map", "output")
     p.add_argument("--ora", action="store_true", help="按复核结果导出可见色层")
+    p = action("semantic-cards", "从第三版分层生成无答案局部图卡，供 Codex 或离线视觉模型读取")
+    arguments(p, "source", "inspection", "layer_map", "output")
+    p.add_argument("--budget", type=int, choices=range(1, 9), default=4, help="最多查看几个局部")
+    p.add_argument("--surface", type=int, help="从指定可见部件内寻找被合并的颜色区域，单列诊断")
+    p.add_argument("--magnify", action="store_true", help="显示两点附近的原尺寸放大窗")
+    p.add_argument(
+        "--priority",
+        choices=("balanced", "conflicts", "diverse"),
+        default="balanced",
+        help="均衡提问、优先处理冲突或增加局部差异性",
+    )
+    p.add_argument(
+        "--focus",
+        nargs=4,
+        type=int,
+        metavar=("X1", "Y1", "X2", "Y2"),
+        help="单独诊断已有争议位置，与自动成绩分开",
+    )
+    p = action("semantic-vote", "可选，只在本机运行已安装的 Ollama 视觉模型")
+    arguments(p, "cards", "output")
+    p.add_argument("--local-vision", required=True, help="本机完整模型名称和标签")
+    p.add_argument("--vision-port", type=int, default=11434)
+    p = action("review-semantics", "按视觉答案在原图网格重新分割，继承旧保护")
+    arguments(p, "source", "inspection", "layer_map", "cards", "answers", "output")
+    p.add_argument("--ora", action="store_true", help="导出不改动原始可见像素的图层")
     p = action("verify-layers", "核验局部关系、曲线遮挡和实际 ORA 图层，可同时查看原生点")
     arguments(p, "source", "inspection", "layer_map")
-    p.add_argument("--previous", type=Path, help="复核前的第二版图层，核对既有保护和新改判")
+    p.add_argument("--previous", type=Path, help="复核前的直接上版图层，核对既有保护和新改判")
+    p.add_argument("--junctions", action="store_true", help="从真实描线测量三叉交界，单列证据和弃权原因")
     p.add_argument(
         "--risks",
         type=int,
@@ -264,12 +290,54 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd in ("semantic-cards", "semantic-vote", "review-semantics"):
+        from character_kit import semantic_cards, virtual_layers
+        from character_kit.observe import write
+
+        if cmd == "semantic-cards":
+            return semantic_cards.prepare(
+                a.source,
+                a.inspection,
+                a.layer_map,
+                a.output,
+                budget=a.budget,
+                focus=a.focus,
+                surface=a.surface,
+                magnify=a.magnify,
+                priority=a.priority,
+            )
+        if cmd == "semantic-vote":
+            if a.output.exists():
+                raise FileExistsError("Choose a new ballot file")
+            ballot = semantic_cards.local_answers(a.cards, a.local_vision, a.vision_port)
+            if a.output.exists():
+                raise FileExistsError("Ballot destination appeared")
+            a.output.parent.mkdir(parents=True, exist_ok=True)
+            write(a.output, ballot)
+            return {"reviewer": "local", "answered": len(ballot["answers"]), "authorizes_edit": False}
+        return virtual_layers.build(
+            a.source,
+            a.inspection,
+            a.output,
+            previous=a.layer_map,
+            semantic_deck=a.cards,
+            ballot=a.answers,
+            ora=a.ora,
+            budget=0,
+        )
     if cmd in ("read-layers", "verify-layers", "review-boundaries"):
         from character_kit import virtual_layers
 
         if cmd == "verify-layers":
             return virtual_layers.verify(
-                a.source, a.inspection, a.layer_map, a.point, a.pair, previous=a.previous, risks=a.risks
+                a.source,
+                a.inspection,
+                a.layer_map,
+                a.point,
+                a.pair,
+                previous=a.previous,
+                risks=a.risks,
+                junctions=a.junctions,
             )
         if cmd == "review-boundaries":
             return virtual_layers.build(

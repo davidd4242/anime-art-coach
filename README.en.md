@@ -8,6 +8,8 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 ## Character and rendering studies
 
+[Round 21 · Semantic review](docs/SEMANTIC-REVIEW.md#english) lets the current Codex session or a pinned local vision model identify the two visible objects on a card. Colour-guided resegmentation stays inside the original part and preserves existing protected pixels.
+
 [Round 20 · Boundary review](docs/BOUNDARIES.md) reuses a verified scene to check local material conflicts and occlusion. The resulting native masks retain prior protections. Two-hop hypotheses stay separate from direct evidence.
 
 [Round 19 · Visible ownership](docs/OWNERSHIP.md#visible-ownership) distinguishes the visible class, estimated appearance and possible support of a detail. An optional local clothing parser provides a second reading. Disputed pixels stay protected.
