@@ -67,6 +67,8 @@ def parser():
     arguments(p, "source", "inspection", "output")
     p.add_argument("--point", nargs=2, action="append", default=[], type=int, metavar=("X", "Y"))
     p.add_argument("--half-inspection", type=Path, help="复用以相同权重读取的线性预乘半尺寸记录")
+    p = action("review-lights", "独立查找有色表面突兀亮纹，不扩大任何修改权限")
+    arguments(p, "source", "inspection", "audit", "output")
     for name, title in [
         ("locate", "用文字、截图和圈图定位原稿，生成只读候选"),
         ("confirm-location", "按指定编号复算一个已核对的精确选区，不修改原图"),
@@ -222,6 +224,10 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd == "review-lights":
+        from character_kit import light_review
+
+        return light_review.run(a.source, a.inspection, a.audit, a.output)
     if cmd in ("locate", "confirm-location"):
         from character_kit import locate
 
