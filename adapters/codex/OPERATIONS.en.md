@@ -2,6 +2,8 @@
 
 [简体中文](OPERATIONS.md) · English
 
+Start a localization task with the [review and localization commands](../../docs/LOCATE.md#review-and-localize). Check that the proposed candidate corresponds to the person's request. Surface ambiguity, occlusion and protected details. A preview never authorizes editing. Follow the [evaluation protocol](../../docs/READING-CHECKS.md#evaluation) for false alarms and missed errors.
+
 See [native paint evidence](../../docs/PAINT-INSPECTION.md#native-paint-evidence) for tone and stroke analysis. Inspect `paint_reason` before drawing any conclusion. Never authorize an edit solely from a predicted highlight or isolated light mark.
 
 For folds, inspect the [primary visual lines](../../docs/FOLDS.md#projected-fabric-directions) first. Mechanical suggestions are secondary and cannot replace or redirect a visible line.

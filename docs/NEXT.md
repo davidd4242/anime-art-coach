@@ -1,4 +1,8 @@
-# 第十四轮验证与待推进事项
+# 本机验证与待推进事项
+
+第十七轮已增加[读图自查与指令定位](LOCATE.md)。后续逐轮保留[笔触判断和错点自查的验收记录](READING-CHECKS.md)。优先检查跨画风的遮挡、衣褶、孤立亮纹和主动复核，不依靠修复器自行选定要删除的笔触。 [Review and localize](LOCATE.md#review-and-localize)
+
+## 第十四至十六轮资料
 
 当前只读分色与复核入口见[第十六轮原尺寸识别](PAINT-INSPECTION.md)。 [Round 16 paint evidence](PAINT-INSPECTION.md#native-paint-evidence)
 

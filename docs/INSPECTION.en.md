@@ -2,6 +2,8 @@
 
 [简体中文](INSPECTION.md) · English · [Projected fabric directions](FOLDS.md#projected-fabric-directions)
 
+For a short Chinese request, screenshot or marked region, use the [localization guide](LOCATE.md#review-and-localize). Only the confirmed request and its allowed mask enter the supervised repair cycle.
+
 See [native paint evidence](PAINT-INSPECTION.md#native-paint-evidence) for `paint_evidence.png` and the explicit, single-stroke `confirm_light_mark` exception.
 
 Start with the current image. Read it, locate one requested change, review the selection, then measure the edited result again. Keep each pass in a new directory. The next pass uses a matching image and inventory only after visual acceptance.
