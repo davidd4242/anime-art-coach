@@ -414,9 +414,12 @@ def occluded_tips(f):
         if eigen[1] < 3.6 * max(0.5, eigen[0]):
             continue
         axis = vectors[:, -1]
-        core = np.argwhere(base) @ axis
-        tip = np.argwhere(fragment) @ axis
-        continuous = abs(np.median(tip) - np.median(core)) > 0.27 * np.ptp(cloud @ axis)
+        # Project the finite 2-D coordinates once. Some Accelerate GEMV
+        # paths report spurious floating-point errors on small tall arrays.
+        along = cloud[:, 0] * axis[0] + cloud[:, 1] * axis[1]
+        core = along[base[m]]
+        tip = along[fragment[m]]
+        continuous = abs(np.median(tip) - np.median(core)) > 0.27 * np.ptp(along)
         stable = abs(np.median(f.depth[sl][fragment]) - np.median(f.depth[sl][base])) < 0.014
         if stable and continuous:
             # The remote original track id is not transferred onto the

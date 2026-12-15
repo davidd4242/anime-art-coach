@@ -15,6 +15,8 @@ python scripts/character.py verify-layers examples/momo.png runs/momo-world/insp
 
 首次运行的目录包含 `inspection`、`prior` 和 `layers`。已有同一原稿的读图和第三版或第四版工程时，同时传入 `--inspection` 和 `--previous`，输出路径直接指向新版工程。再次分析从原稿和已核对的基底开始。不要将上一次自动纠错的结果递归当作新证据。
 
+还需要检查服装、发束和肢体的前后关系时，可复用第五版工程运行[跨画风遮挡复核](NATIVE-OCCLUSION.md)，无需再次调用整图视觉模型。
+
 ## 两种整图观察
 
 1. 选择本机模型时，命令先读整图，再按需要把最多六处疑点合成一张复核图。未被抽到的区域仍参加算法判读。加 `--single-look` 可以只做一次整图模型推理，保留色块和空间核对。只需要冻结整图观察时，用 `scene-profile 原稿 输出.json --local-vision 模型标签`。

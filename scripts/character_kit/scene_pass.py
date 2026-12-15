@@ -31,6 +31,8 @@ from .observe import digest, read, save, write
 from .reading_review import _project, plane
 
 VERSION = "local-surfaces-5"
+OCCLUSION = "local-surfaces-6"
+VERSIONS = (VERSION, OCCLUSION)
 FILES = ("recognition.json", "class_changes.png", "edit_lock.png", "scene_profile.json")
 
 
@@ -44,6 +46,14 @@ class Settings:
     lock: Path | None = None
 
 
+@dataclass(frozen=True)
+class OcclusionSettings:
+    """A single review of the saved fifth pass. No new vision call or ballot."""
+
+    models: Path | None = None
+    lock: Path | None = None
+
+
 def _locks(path, shape):
     if path is None:
         return np.zeros(shape, bool)
@@ -53,7 +63,7 @@ def _locks(path, shape):
         return np.array(im.convert("L")) > 0
 
 
-def _lift(obs, f, chosen, claims):
+def _lift(obs, f, chosen, claims, *, edge_review=False):
     """Match native centres to their parent. No lock or permission is an argument."""
     shape = obs.owners.shape
     height, width = shape
@@ -70,11 +80,26 @@ def _lift(obs, f, chosen, claims):
         x, y, r, b = c.rect
         l, right = map(int, np.searchsorted(xs, [x, r]))
         t, bottom = map(int, np.searchsorted(ys, [y, b]))
+        panel = edge_review and c.kind in ("arm_at_opening", "sleeve_panel")
+        if panel:
+            # A label covering one native panel must reach its own border.
+            # Never dilate into a neighbour, or cross to a disconnected island.
+            dx, dy = np.ceil(1.0 / f.scale).astype(int)
+            l, right = max(0, l - int(dx)), min(width, right + int(dx))
+            t, bottom = max(0, t - int(dy)), min(height, bottom + int(dy))
         sl = np.s_[t:bottom, l:right]
         indices = np.ix_(ys[t:bottom], xs[l:right])
         pixels = (chosen[indices] == seq) & (obs.owners[sl] == c.source) & (obs.material[sl] == c.current)
         pixels &= obs.rgba[sl][..., 3] >= 190
-        if c.kind in ("shared_paint", "exposed_skin"):
+        if panel and pixels.any():
+            from .occlusion_roles import complete_panel
+
+            support = (obs.owners[sl] == c.source) & (obs.rgba[sl][..., 3] >= 190)
+            occupied = chosen[indices]
+            pixels = complete_panel(support, pixels, (occupied != 0) & (occupied != seq))
+        if c.kind in ("shared_paint", "exposed_skin") or (
+            edge_review and c.kind in ("edge_role", "foreground_hair")
+        ):
             # Keep a contour sample on its own side of an optical boundary.
             # This tests source colour, not the editing policy.
             pixels &= ~obs.ink[sl] & (obs.tone[sl] != paint.HIGHLIGHT)
@@ -132,7 +157,7 @@ def _bridges(previous, owners):
     return out
 
 
-def _projection(scene, view, marks, f, owners, material, mask, changes):
+def _projection(scene, view, marks, f, owners, material, mask, changes, *, crossings=False):
     info = read(scene.path / "surfaces.json")
     present = np.bincount(owners.ravel())
     splits = [s for s in info["new_surfaces"] if s["id"] < len(present) and present[s["id"]]]
@@ -150,9 +175,12 @@ def _projection(scene, view, marks, f, owners, material, mask, changes):
     bones = f.bones
     nodes = layer_anatomy.inventory(view, material, owners, splits, bones, _project(f.limbs, owners.shape))
     arcs = _bridges(scene.arcs, owners)
-    rows, relationships = scene_links.update(
-        view, f, scene.rows, owners, material, nodes, marks, arcs, bool(changes)
-    )
+    update = scene_links.update
+    if crossings:
+        from . import occlusion_pass
+
+        update = occlusion_pass.update
+    rows, relationships = update(view, f, scene.rows, owners, material, nodes, marks, arcs, bool(changes))
     return splits, bones, nodes, arcs, rows, relationships
 
 
@@ -171,9 +199,16 @@ def recognise(obs, settings):
 
 
 def evaluate(view, scene, marks, settings):
-    if scene.report["version"] not in (boundary_review.VERSION, semantic_pass.VERSION):
-        raise ValueError("Whole-scene analysis requires an original third or fourth version scene")
-    profile = scene_vision.verify(settings.answer, view.source_hash, view.size)
+    crossings = isinstance(settings, OcclusionSettings)
+    if crossings:
+        if scene.report["version"] != VERSION or scene.world is None:
+            raise ValueError("Occlusion review requires the original fifth version scene")
+        answer = scene.world.answer
+    else:
+        if scene.report["version"] not in (boundary_review.VERSION, semantic_pass.VERSION):
+            raise ValueError("Whole-scene analysis requires an original third or fourth version scene")
+        answer = settings.answer
+    profile = scene_vision.verify(answer, view.source_hash, view.size)
     obs = scene_fields.Observations(
         view.raw,
         scene.owners,
@@ -191,12 +226,22 @@ def evaluate(view, scene, marks, settings):
         ),
         frozenset(n for n, item in scene.nodes.items() if item.get("attachment_type") == "pleated_panel"),
     )
-    replay_stamp = digest(settings.feedback) if settings.feedback else None
-    f, owners, material, mask, changes, claims, steps, feedback = recognise(obs, settings)
-    if settings.feedback and replay_stamp != digest(settings.feedback):
-        raise ValueError("Feedback changed while reading")
+    if crossings:
+        from . import occlusion_pass
+
+        f = scene_fields.Fields(obs, settings.models)
+        proposals, counts = occlusion_pass.roles(f)
+        chosen, claims, steps = scene_consensus.settle(f, proposals, {})
+        steps["edge_roles"] = counts
+        owners, material, mask, changes = _lift(obs, f, chosen, proposals, edge_review=True)
+        replay_stamp = feedback = None
+    else:
+        replay_stamp = digest(settings.feedback) if settings.feedback else None
+        f, owners, material, mask, changes, claims, steps, feedback = recognise(obs, settings)
+        if settings.feedback and replay_stamp != digest(settings.feedback):
+            raise ValueError("Feedback changed while reading")
     splits, bones, nodes, arcs, rows, relations = _projection(
-        scene, view, marks, f, owners, material, mask, changes
+        scene, view, marks, f, owners, material, mask, changes, crossings=crossings
     )
     # The interpretation and all changes above are complete before any
     # editing permission or supplementary mask is read.
@@ -207,11 +252,11 @@ def evaluate(view, scene, marks, settings):
     flags &= np.uint8(255 ^ (layer_anatomy.CHANGED | layer_anatomy.HIDDEN))
     flags[material != view["material"]] |= layer_anatomy.CHANGED
     meta = {
-        "version": VERSION,
+        "version": OCCLUSION if crossings else VERSION,
         "previous_sha256": scene.stamp,
         "model_sha256": f.parser_hash,
         "work_size": list(f.shape[::-1]),
-        "reviewer": settings.answer["reviewer"],
+        "reviewer": answer["reviewer"],
         "feedback_mode": "replay" if replay_stamp else ("live" if feedback else "none"),
         "feedback_source_sha256": replay_stamp,
         "cells": int(f.cells.max()),
@@ -225,6 +270,8 @@ def evaluate(view, scene, marks, settings):
         "authorizes_edit": False,
     }
     data = {"meta": meta, "claims": claims, "changes": changes, "contacts": relations, "feedback": feedback}
+    if crossings:
+        meta["occlusion"] = relations["summary"]
     return (
         material,
         owners,
@@ -236,7 +283,7 @@ def evaluate(view, scene, marks, settings):
         rows,
         ownership,
         boundaries,
-        World(mask, lock, data, settings.answer),
+        World(mask, lock, data, answer),
     )
 
 
@@ -301,7 +348,8 @@ class World:
             or np.any((lock != 0) & (lock != 255))
             or meta != scene.report.get("world")
             or meta.get("authorizes_edit") is not False
-            or meta["version"] != VERSION
+            or meta["version"] not in VERSIONS
+            or meta["version"] != scene.report["version"]
             or meta["previous_sha256"] != scene.boundaries.stamp
             or meta["reviewer"] != answer["reviewer"]
             or meta["candidates"] != len(claims)
@@ -330,6 +378,12 @@ class World:
                 or not np.all(scene.owners[sl][selected] == d["surface"])
             ):
                 raise ValueError("No native evidence for the scene decision")
+        if meta["version"] == OCCLUSION:
+            from . import occlusion_pass
+
+            occlusion_pass.check(scene, data)
+        elif "occlusion" in meta:
+            raise ValueError("Missing occlusion receipt")
         return cls(mask, lock != 0, data, answer)
 
 
@@ -342,6 +396,14 @@ def validate(before, after):
     ):
         raise ValueError("The original layer map or its editing policy changed")
     world = after.world
+    if after.report["version"] == OCCLUSION and (
+        before.report["version"] != VERSION or before.world.answer != world.answer
+    ):
+        raise ValueError("Occlusion review did not reuse the original whole-image observation")
+    if after.report["version"] == OCCLUSION:
+        from .occlusion_pass import validate_parent
+
+        validate_parent(before, after)
     audit = scene_contract.validate_projection(
         before.owners,
         before.material,

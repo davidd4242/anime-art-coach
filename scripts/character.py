@@ -130,6 +130,10 @@ def parser():
     )
     p.add_argument("--edit-lock", type=Path, help="原尺寸灰度图，非零处只读，不参与推理")
     p.add_argument("--ora", action="store_true")
+    p = action("review-occlusion", "在原图上复核第五版交界、可见碎片与遮挡方向，不调用外部服务", models=True)
+    arguments(p, "source", "inspection", "layer_map", "output")
+    p.add_argument("--edit-lock", type=Path, help="另加原尺寸只读区域，不影响识别")
+    p.add_argument("--ora", action="store_true", help="另存可见原像素的 ORA 分层")
     p = action("verify-layers", "核验局部关系、曲线遮挡和实际 ORA 图层，可同时查看原生点")
     arguments(p, "source", "inspection", "layer_map")
     p.add_argument("--previous", type=Path, help="复核前的直接上版图层，核对既有保护和新改判")
@@ -355,9 +359,19 @@ def run(a):
             ora=a.ora,
             budget=0,
         )
-    if cmd in ("read-layers", "verify-layers", "review-boundaries"):
-        from character_kit import virtual_layers
+    if cmd in ("read-layers", "verify-layers", "review-boundaries", "review-occlusion"):
+        from character_kit import scene_pass, virtual_layers
 
+        if cmd == "review-occlusion":
+            return virtual_layers.build(
+                a.source,
+                a.inspection,
+                a.output,
+                previous=a.layer_map,
+                budget=0,
+                ora=a.ora,
+                scene_settings=scene_pass.OcclusionSettings(a.models, a.edit_lock),
+            )
         if cmd == "verify-layers":
             return virtual_layers.verify(
                 a.source,

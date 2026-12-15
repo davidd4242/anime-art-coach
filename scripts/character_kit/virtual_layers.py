@@ -324,7 +324,7 @@ def build(
         if semantics is not None:
             version = semantic_pass.VERSION
         if world is not None:
-            version = scene_pass.VERSION
+            version = extra["world"]["version"]
         files = {p.relative_to(out).as_posix(): digest(p) for p in sorted(out.rglob("*")) if p.is_file()}
         report = {
             "version": version,
@@ -424,7 +424,7 @@ class LayerMap:
         data = read(self.path / "scene.json")
         if (
             data.get("version")
-            not in (VERSION, LEGACY, boundary_review.VERSION, semantic_pass.VERSION, scene_pass.VERSION)
+            not in (VERSION, LEGACY, boundary_review.VERSION, semantic_pass.VERSION, *scene_pass.VERSIONS)
             or data.get("source_sha256") != view.source_hash
             or data.get("inspection_sha256") != view.stamp
             or data.get("size") != list(view.size)
@@ -433,7 +433,7 @@ class LayerMap:
         ):
             raise ValueError("Layer map is for a different image or reading")
         required = set(FILES)
-        if data["version"] == scene_pass.VERSION:
+        if data["version"] in scene_pass.VERSIONS:
             required.update(scene_pass.FILES)
         elif "world" in data or any((self.path / name).exists() for name in scene_pass.FILES):
             raise ValueError("Missing whole-image receipt")
@@ -441,7 +441,7 @@ class LayerMap:
             required.update(semantic_pass.FILES)
         elif "semantics" in data or any((self.path / n).exists() for n in semantic_pass.FILES):
             raise ValueError("Missing semantic review receipt")
-        if data["version"] in (boundary_review.VERSION, semantic_pass.VERSION, scene_pass.VERSION):
+        if data["version"] in (boundary_review.VERSION, semantic_pass.VERSION, *scene_pass.VERSIONS):
             required.update(boundary_review.FILES)
         elif "boundary_review" in data or any((self.path / n).exists() for n in boundary_review.FILES):
             raise ValueError("Missing boundary review receipt")
@@ -485,11 +485,14 @@ class LayerMap:
         self.arcs = read(self.path / "bridges.json")
         self.boundaries = (
             boundary_review.Review.load(self)
-            if data["version"] in (boundary_review.VERSION, semantic_pass.VERSION, scene_pass.VERSION)
+            if data["version"] in (boundary_review.VERSION, semantic_pass.VERSION, *scene_pass.VERSIONS)
             else None
         )
         self.routes = self.boundaries.routes if self.boundaries is not None else []
-        self.world = scene_pass.World.load(self) if data["version"] == scene_pass.VERSION else None
+        self.world = scene_pass.World.load(self) if data["version"] in scene_pass.VERSIONS else None
+        self.fragments = (
+            dict(self.world.data["contacts"]["groups"]) if data["version"] == scene_pass.OCCLUSION else {}
+        )
         self.validate()
         self.semantic = (
             semantic_pass.Semantics.load(self) if data["version"] == semantic_pass.VERSION else None
@@ -587,6 +590,10 @@ class LayerMap:
             "review": True,
         }
         owners = [int(self.owners[y, x]), int(self.owners[v, u])]
+        if self.report["version"] == scene_pass.OCCLUSION:
+            from . import occlusion_trace
+
+            answer["visible_path"] = occlusion_trace.describe(self, (x, y), (u, v))
         if not all(owners):
             return dict(answer, reason="unassigned_or_paper")
         locks = [int(self.view["lock_id"][y, x]), int(self.view["lock_id"][v, u])]
@@ -627,6 +634,10 @@ class LayerMap:
             answer.update(state=link["order"], reason="hair_boundary", ink_guard=link["local_ink_guard"])
         else:
             answer.update(state=link["state"], contact=link["id"], reason=link["cue"], review=link["review"])
+            if "occlusion" in link:
+                answer["native_evidence"] = link["occlusion"]
+            if "conflict_reason" in link:
+                answer["conflict_reason"] = link["conflict_reason"]
         return answer
 
     def restrict(self, scope, surface, contact):
@@ -677,6 +688,7 @@ class LayerMap:
             "boundary_warnings": self.boundaries.point(x, y) if self.boundaries is not None else [],
             "visual_decision": self.semantic.point(x, y) if self.semantic is not None else None,
             "possible_host": host,
+            **({"continuous_fragment_of": self.fragments.get(key)} if self.fragments else {}),
             "recognition": self.world.point(x, y) if self.world is not None else None,
             "inherited_shadow_veto_only": self.inherited is not None and bool(self.inherited[y, x]),
             "flags": [s for k, s in layer_anatomy.FLAGS.items() if self.flags[y, x] & k],

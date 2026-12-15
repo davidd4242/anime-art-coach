@@ -1,5 +1,7 @@
 # Codex operating guide
 
+For cross-style occlusion, run [review-occlusion](../../docs/NATIVE-OCCLUSION.md#english) on a bound version 5 scene. Keep ownership errors, reversed results and abstentions distinct. Do not score group membership or indirect paths as direct contacts.
+
 For whole-image reassessment, follow the [scene workflow](../../docs/WHOLE-SCENE.md#english). Bind the original scene observation before reviewing segmentations. Respect local-only permissions, keep evaluation questions outside inference and use the same verified scene for localization and confirmation.
 
 For a merged object or unresolved seam, follow [semantic review](../../docs/SEMANTIC-REVIEW.md#english). When authorized, inspect the cropped cards here, fill the bound response file and apply it. No separate API key or hand annotation is needed. Keep local-only artwork on the offline route. Do not read answer keys to supply visual decisions.
