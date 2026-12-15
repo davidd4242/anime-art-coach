@@ -191,6 +191,9 @@ class Locator:
                 if self.layers.semantic is not None:
                     samples = self.layers.semantic.mask[choice.sl][choice.mask]
                     item["visual_cases"] = np.unique(samples[samples > 0]).tolist()
+                if self.layers.world is not None:
+                    updates = self.layers.world.mask[choice.sl][choice.mask]
+                    item["recognition_changes"] = np.unique(updates[updates > 0]).tolist()
                 if self.layers.boundaries is not None:
                     item["boundary_warnings"] = self.layers.boundaries.point(*choice.anchor)
                     signals = self.layers.boundaries.signals[choice.sl]

@@ -1,5 +1,7 @@
 # Codex operating guide
 
+For whole-image reassessment, follow the [scene workflow](../../docs/WHOLE-SCENE.md#english). Bind the original scene observation before reviewing segmentations. Respect local-only permissions, keep evaluation questions outside inference and use the same verified scene for localization and confirmation.
+
 For a merged object or unresolved seam, follow [semantic review](../../docs/SEMANTIC-REVIEW.md#english). When authorized, inspect the cropped cards here, fill the bound response file and apply it. No separate API key or hand annotation is needed. Keep local-only artwork on the offline route. Do not read answer keys to supply visual decisions.
 
 [简体中文](OPERATIONS.md) · English

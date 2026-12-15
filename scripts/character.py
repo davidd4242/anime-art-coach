@@ -108,6 +108,28 @@ def parser():
     p = action("review-semantics", "按视觉答案在原图网格重新分割，继承旧保护")
     arguments(p, "source", "inspection", "layer_map", "cards", "answers", "output")
     p.add_argument("--ora", action="store_true", help="导出不改动原始可见像素的图层")
+    p = action("scene-guide", "为当前会话生成整幅原图及可校验的观察模板")
+    arguments(p, "source", "output")
+    p = action("scene-profile", "使用本机视觉模型读取整图，不提供旧分区或题目")
+    arguments(p, "source", "output")
+    p.add_argument("--local-vision", required=True)
+    p.add_argument("--vision-port", type=int, default=11434)
+    p = action("read-scene", "整图识别、纠错与独立的编辑保护，可复用已有读图", models=True)
+    arguments(p, "source", "output")
+    p.add_argument("--inspection", type=Path)
+    p.add_argument("--previous", type=Path, help="同一原稿的第三版或第四版图层")
+    reader = p.add_mutually_exclusive_group(required=True)
+    reader.add_argument("--profile", type=Path, help="冻结的整图视觉答案")
+    reader.add_argument("--local-vision", help="使用已安装的本机视觉模型")
+    p.add_argument("--vision-port", type=int, default=11434)
+    follow = p.add_mutually_exclusive_group()
+    follow.add_argument("--single-look", action="store_true", help="只做整图视觉读取，后续用局部算法自主复核")
+    follow.add_argument("--verifier", help="复用冻结的本机观察时，显式允许同一模型再看一张合并复核图")
+    follow.add_argument(
+        "--replay-feedback", type=Path, help="重放上次 recognition.json 的复核意见，无模型调用"
+    )
+    p.add_argument("--edit-lock", type=Path, help="原尺寸灰度图，非零处只读，不参与推理")
+    p.add_argument("--ora", action="store_true")
     p = action("verify-layers", "核验局部关系、曲线遮挡和实际 ORA 图层，可同时查看原生点")
     arguments(p, "source", "inspection", "layer_map")
     p.add_argument("--previous", type=Path, help="复核前的直接上版图层，核对既有保护和新改判")
@@ -290,6 +312,14 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd in ("scene-guide", "scene-profile", "read-scene"):
+        from character_kit import scene_vision, scene_workflow
+
+        if cmd == "scene-guide":
+            return scene_vision.prepare(a.source, a.output)
+        if cmd == "scene-profile":
+            return scene_workflow.profile(a.source, a.output, a.local_vision, a.vision_port)
+        return scene_workflow.run(a)
     if cmd in ("semantic-cards", "semantic-vote", "review-semantics"):
         from character_kit import semantic_cards, virtual_layers
         from character_kit.observe import write

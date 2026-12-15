@@ -8,6 +8,8 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 ## Character and rendering studies
 
+[Round 22 · Whole-image recognition and self-correction](docs/WHOLE-SCENE.md#english) reads the entire figure first, checks visible pigment and local contacts, and preserves editing restrictions independently of the revised labels.
+
 [Round 21 · Semantic review](docs/SEMANTIC-REVIEW.md#english) lets the current Codex session or a pinned local vision model identify the two visible objects on a card. Colour-guided resegmentation stays inside the original part and preserves existing protected pixels.
 
 [Round 20 · Boundary review](docs/BOUNDARIES.md) reuses a verified scene to check local material conflicts and occlusion. The resulting native masks retain prior protections. Two-hop hypotheses stay separate from direct evidence.

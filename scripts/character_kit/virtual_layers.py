@@ -22,6 +22,7 @@ from . import (
     layer_vision,
     material_ownership,
     reading_review,
+    scene_pass,
     semantic_pass,
     semantic_split,
 )
@@ -122,6 +123,7 @@ def _export(
     ora,
     ownership,
     boundaries,
+    world=None,
 ):
     _record_relationships(nodes, rows)
     ownership.attach(nodes, owners)
@@ -133,6 +135,8 @@ def _export(
     block, inherited = _protection(view, flags, carrier, ownership)
     if boundaries is not None:
         block |= boundaries.veto
+    if world is not None:
+        block |= world.veto
     for name, plane in [
         ("owner", owners),
         ("material", material),
@@ -220,12 +224,17 @@ def build(
     refine=False,
     semantic_deck=None,
     ballot=None,
+    scene_settings=None,
 ):
     output = Path(output)
     if output.exists():
         raise FileExistsError("Choose a new layer directory")
     if model and not budget:
         raise ValueError("Set a positive review budget for local vision")
+    if scene_settings is not None and (
+        previous is None or model or budget or semantic_deck is not None or refine
+    ):
+        raise ValueError("One source-bound whole scene pass starts from an existing layer map")
     if (semantic_deck is None) != (ballot is None) or (
         semantic_deck is not None and (previous is None or refine or model or budget)
     ):
@@ -251,6 +260,7 @@ def build(
     secondary = reading_review.load_review(view, audit)["structure"] if audit else {}
     boundaries = None
     semantics = None
+    world = None
     if previous is None:
         ownership = material_ownership.Ownership(clothing_models)
         family, owners, flags, splits, bones, limbs = layer_anatomy.analyse(
@@ -263,7 +273,11 @@ def build(
     else:
         prior = LayerMap(view, previous)
         audit_hash = prior.report["review_sha256"]
-        if semantic_deck is None:
+        if scene_settings is not None:
+            family, owners, flags, splits, bones, nodes, arcs, rows, ownership, boundaries, world = (
+                scene_pass.evaluate(view, prior, landmarks, scene_settings)
+            )
+        elif semantic_deck is None:
             family, owners, flags, splits, bones, nodes, arcs, rows, ownership, boundaries = (
                 boundary_review.refine(view, prior, landmarks)
             )
@@ -296,6 +310,7 @@ def build(
             ora,
             ownership,
             boundaries,
+            world,
         )
         ownership_report = ownership.save(out)
         extra = {}
@@ -303,11 +318,16 @@ def build(
             extra["boundary_review"] = boundaries.save(out, view, owners, rows)
         if semantics is not None:
             extra["semantics"] = semantics.save(out)
+        if world is not None:
+            extra["world"] = world.save(out)
+        version = boundary_review.VERSION if boundaries is not None else VERSION
+        if semantics is not None:
+            version = semantic_pass.VERSION
+        if world is not None:
+            version = scene_pass.VERSION
         files = {p.relative_to(out).as_posix(): digest(p) for p in sorted(out.rglob("*")) if p.is_file()}
         report = {
-            "version": semantic_pass.VERSION
-            if semantics
-            else (boundary_review.VERSION if boundaries is not None else VERSION),
+            "version": version,
             **extra,
             "read_only": True,
             "authorizes_edit": False,
@@ -347,7 +367,9 @@ def build(
 
             # Enforce the parent contract against *decoded* output before
             # publishing the directory. A stale mask cannot be confirmed.
-            if semantics is not None:
+            if world is not None:
+                scene_pass.validate(prior, LayerMap(view, out))
+            elif semantics is not None:
                 semantic_pass.validate(prior, LayerMap(view, out))
                 if (
                     digest(Path(semantic_deck) / "cards.json") != semantics.meta["deck_sha256"]
@@ -401,7 +423,8 @@ class LayerMap:
         self.stamp = digest(self.path / "scene.json")
         data = read(self.path / "scene.json")
         if (
-            data.get("version") not in (VERSION, LEGACY, boundary_review.VERSION, semantic_pass.VERSION)
+            data.get("version")
+            not in (VERSION, LEGACY, boundary_review.VERSION, semantic_pass.VERSION, scene_pass.VERSION)
             or data.get("source_sha256") != view.source_hash
             or data.get("inspection_sha256") != view.stamp
             or data.get("size") != list(view.size)
@@ -410,11 +433,15 @@ class LayerMap:
         ):
             raise ValueError("Layer map is for a different image or reading")
         required = set(FILES)
+        if data["version"] == scene_pass.VERSION:
+            required.update(scene_pass.FILES)
+        elif "world" in data or any((self.path / name).exists() for name in scene_pass.FILES):
+            raise ValueError("Missing whole-image receipt")
         if data["version"] == semantic_pass.VERSION:
             required.update(semantic_pass.FILES)
         elif "semantics" in data or any((self.path / n).exists() for n in semantic_pass.FILES):
             raise ValueError("Missing semantic review receipt")
-        if data["version"] in (boundary_review.VERSION, semantic_pass.VERSION):
+        if data["version"] in (boundary_review.VERSION, semantic_pass.VERSION, scene_pass.VERSION):
             required.update(boundary_review.FILES)
         elif "boundary_review" in data or any((self.path / n).exists() for n in boundary_review.FILES):
             raise ValueError("Missing boundary review receipt")
@@ -458,10 +485,11 @@ class LayerMap:
         self.arcs = read(self.path / "bridges.json")
         self.boundaries = (
             boundary_review.Review.load(self)
-            if data["version"] in (boundary_review.VERSION, semantic_pass.VERSION)
+            if data["version"] in (boundary_review.VERSION, semantic_pass.VERSION, scene_pass.VERSION)
             else None
         )
         self.routes = self.boundaries.routes if self.boundaries is not None else []
+        self.world = scene_pass.World.load(self) if data["version"] == scene_pass.VERSION else None
         self.validate()
         self.semantic = (
             semantic_pass.Semantics.load(self) if data["version"] == semantic_pass.VERSION else None
@@ -509,6 +537,8 @@ class LayerMap:
         required, self.inherited = _protection(self.view, self.flags, self.carrier, self.ownership)
         if self.boundaries is not None:
             required |= self.boundaries.veto
+        if self.world is not None:
+            required |= self.world.veto
         if not np.array_equal(self.veto, required):
             raise ValueError("The layer veto changed")
         if self.ownership is not None:
@@ -647,6 +677,7 @@ class LayerMap:
             "boundary_warnings": self.boundaries.point(x, y) if self.boundaries is not None else [],
             "visual_decision": self.semantic.point(x, y) if self.semantic is not None else None,
             "possible_host": host,
+            "recognition": self.world.point(x, y) if self.world is not None else None,
             "inherited_shadow_veto_only": self.inherited is not None and bool(self.inherited[y, x]),
             "flags": [s for k, s in layer_anatomy.FLAGS.items() if self.flags[y, x] & k],
             "order_windows": nearby,
@@ -672,6 +703,8 @@ def verify(source, inspection, folder, points=(), pairs=(), *, previous=None, ri
     }
     if model.semantic:
         result["possible_hosts"] = list(model.groups.values())
+    if model.world is not None:
+        result["recognition"] = model.world.data["meta"]
     if junctions:
         from .junction_trace import audit
 
@@ -680,11 +713,12 @@ def verify(source, inspection, folder, points=(), pairs=(), *, previous=None, ri
         from .boundary_contract import validate_upgrade
 
         parent = LayerMap(view, previous)
-        result["upgrade"] = (
-            semantic_pass.validate(parent, model)
-            if model.semantic is not None
-            else validate_upgrade(parent, model, view)
-        )
+        if model.world is not None:
+            result["upgrade"] = scene_pass.validate(parent, model)
+        elif model.semantic is not None:
+            result["upgrade"] = semantic_pass.validate(parent, model)
+        else:
+            result["upgrade"] = validate_upgrade(parent, model, view)
     if risks:
         if model.boundaries is None:
             raise ValueError("Use review-boundaries before requesting local alerts")
