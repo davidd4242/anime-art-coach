@@ -2,6 +2,8 @@
 
 [自动读图](INSPECTION.md) · [原尺寸分色](PAINT-INSPECTION.md) · [English](#review-and-localize)
 
+分析前后交叠时，可以先构建[可见图层](VISIBLE-LAYERS.md)，在定位和确认时传入同一 `--layer-map`。只处理交界的一侧时，在定位时另给 `--bank` 和明确的交界编号与方向。
+
 先保存原稿，按[本机准备说明](CHARACTER.md)安装 Studio 依赖和模型。以下命令在项目根目录执行，每个输出目录只使用一次。自动读图和自查都不需要手工标注。定位时只提供本次要处理的目标。
 
 ## 先查部位、笔触和遮挡

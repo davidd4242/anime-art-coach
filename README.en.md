@@ -8,6 +8,8 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 ## Character and rendering studies
 
+[Visible surfaces and local occlusion](docs/VISIBLE-LAYERS.md#visible-surfaces-and-local-occlusion) adds an OpenRaster export, local occlusion evidence, two-point queries and optional local visual review. Hidden curves remain separate from visible artwork.
+
 [Review and localize](docs/LOCATE.md#review-and-localize) explains how to compare readings, locate a single request using a short Chinese description, screenshot or circle, and verify the selected mask. [Evaluation](docs/READING-CHECKS.md#evaluation) separates protected marks from detection errors and false alarms.
 
 [Round 16 · Native paint evidence](docs/PAINT-INSPECTION.md#native-paint-evidence) adds local pigment references, connected shadow edges and original-resolution stroke checks to `inspect`. Query `paint_reason` through `inspect-point`. Isolated light strokes require review.

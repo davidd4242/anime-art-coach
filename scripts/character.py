@@ -69,6 +69,25 @@ def parser():
     p.add_argument("--half-inspection", type=Path, help="复用以相同权重读取的线性预乘半尺寸记录")
     p = action("review-lights", "独立查找有色表面突兀亮纹，不扩大任何修改权限")
     arguments(p, "source", "inspection", "audit", "output")
+    p = action("read-layers", "用同一份读图记录构建局部遮挡、可见图层和曲线假设")
+    arguments(p, "source", "inspection", "output")
+    p.add_argument("--audit", type=Path, help="同一原稿的 review-reading 目录")
+    p.add_argument("--ora", action="store_true", help="导出可见部件与默认关闭的参考层")
+    p.add_argument("--cards", type=int, choices=range(7), default=3, help="疑难交界的复核裁片上限")
+    p.add_argument("--local-vision", help="可选，明确安装在本机的 Ollama 视觉模型及标签")
+    p.add_argument("--vision-port", type=int, default=11434, help="仅连接 127.0.0.1")
+    p = action("verify-layers", "核验局部关系、曲线遮挡和实际 ORA 图层，可同时查看原生点")
+    arguments(p, "source", "inspection", "layer_map")
+    p.add_argument("--point", nargs=2, action="append", default=[], type=int, metavar=("X", "Y"))
+    p.add_argument(
+        "--pair",
+        nargs=4,
+        action="append",
+        default=[],
+        type=int,
+        metavar=("X1", "Y1", "X2", "Y2"),
+        help="两处原稿坐标，查询同束、同部件或局部遮挡",
+    )
     for name, title in [
         ("locate", "用文字、截图和圈图定位原稿，生成只读候选"),
         ("confirm-location", "按指定编号复算一个已核对的精确选区，不修改原图"),
@@ -90,9 +109,15 @@ def parser():
             p.add_argument("--viewport", nargs=4, type=int, help="已知视口在原稿的范围，左上右下")
             p.add_argument("--screen-size", nargs=2, type=int, metavar=("W", "H"))
             p.add_argument("--limit", type=int, default=6, help="最多显示的候选数，1 到 16")
+            subset = p.add_mutually_exclusive_group()
+            subset.add_argument("--surface", type=int, help="指定当前图层图的可见部件编号")
+            subset.add_argument(
+                "--bank", nargs=2, metavar=("CONTACT", "SIDE"), help="指定交界编号与 front 或 back"
+            )
         arguments(p, "output")
         p.add_argument("--shot", type=Path, help="局部截图或带圈截图")
         p.add_argument("--audit", type=Path, help="相同图和读图记录的 review-reading 结果")
+        p.add_argument("--layer-map", type=Path, help="read-layers 输出目录，只允许收窄当前选区")
         p.add_argument("--protect", type=Path, help="上一轮保护记录或原尺寸黑白保护区")
     p = action("recheck", "核对单次回贴后重新读图，拒绝旧蒙版、越界和透明度变化", models=True)
     arguments(p, "before", "inspection", "selection", "repair", "output")
@@ -224,6 +249,21 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd in ("read-layers", "verify-layers"):
+        from character_kit import virtual_layers
+
+        if cmd == "verify-layers":
+            return virtual_layers.verify(a.source, a.inspection, a.layer_map, a.point, a.pair)
+        return virtual_layers.build(
+            a.source,
+            a.inspection,
+            a.output,
+            audit=a.audit,
+            ora=a.ora,
+            budget=a.cards,
+            model=a.local_vision,
+            port=a.vision_port,
+        )
     if cmd == "review-lights":
         from character_kit import light_review
 
@@ -243,8 +283,12 @@ def run(a):
                 marked=a.marked,
                 window=a.window,
                 limit=a.limit,
+                surface=a.surface,
+                bank=a.bank,
             )
-            picker = locate.Locator(a.source, a.inspection, audit=a.audit, protect=a.protect)
+            picker = locate.Locator(
+                a.source, a.inspection, audit=a.audit, protect=a.protect, layer_map=a.layer_map
+            )
             return picker.run(a.output, options, a.shot)
         return locate.confirm(
             a.source,
@@ -256,6 +300,7 @@ def run(a):
             audit=a.audit,
             protect=a.protect,
             confirm_light=a.confirm_light_mark,
+            layer_map=a.layer_map,
         )
     if cmd == "review-reading":
         from character_kit import reading_review

@@ -29,10 +29,12 @@ def options(
     marked=False,
     window=None,
     limit=6,
+    surface=None,
+    bank=None,
 ):
     if type(limit) is not int or not 1 <= limit <= 16:
         raise ValueError("Choose between 1 and 16 displayed candidates")
-    return {
+    result = {
         "text": text,
         "point": point,
         "grid": grid,
@@ -44,6 +46,11 @@ def options(
         "window": window,
         "limit": limit,
     }
+    if surface is not None:
+        result["surface"] = surface
+    if bank is not None:
+        result["bank"] = list(bank)
+    return result
 
 
 def _guard_hash(folder, filename):
@@ -57,7 +64,18 @@ def _constraint_errors(request, opts, shot):
     if opts["grid"] and request["grid"] and opts["grid"] != request["grid"]:
         problems.append("conflicting_grids")
     if not request["target"] and not request["role"]:
-        if not any([shot, opts["circle"], opts["ellipse"], opts["point"], opts["grid"], request["grid"]]):
+        if not any(
+            [
+                shot,
+                opts["circle"],
+                opts["ellipse"],
+                opts["point"],
+                opts["grid"],
+                request["grid"],
+                opts.get("bank"),
+                opts.get("surface"),
+            ]
+        ):
             problems.append("no_supported_target")
         elif request["action"] != "locate":
             problems.append("unknown_edit_target")
@@ -90,18 +108,27 @@ def _describe(view, result, candidate, index):
 class Locator:
     """Verified inputs and cached planes. Every submitted instruction gets a distinct record."""
 
-    def __init__(self, source, atlas, *, audit=None, protect=None):
+    def __init__(self, source, atlas, *, audit=None, protect=None, layer_map=None):
         self.view = review.Reading(source, atlas)
         self.audit = audit
         self.protect = protect
         self.audit_hash = _guard_hash(audit, "review.json")
         self.evidence = review.load_review(self.view, audit) if audit else review.analyse(self.view)
         self.guard, self.guard_hash = recheck.protection(protect, source, atlas, self.view.size[::-1])
+        self.layers = None
+        if layer_map is not None:
+            from .virtual_layers import LayerMap
+
+            self.layers = LayerMap(self.view, layer_map)
+            if self.layers.report["review_sha256"] not in (None, self.audit_hash) and audit:
+                raise ValueError("Layer map and supplied review differ")
 
     def plan(self, opts, shot=None):
         view = self.view
         request = target_words.parse(opts["text"])
         issues = _constraint_errors(request, opts, shot)
+        if (opts.get("surface") is not None or opts.get("bank")) and self.layers is None:
+            raise ValueError("Use --layer-map with a surface or bank")
         verdict = {
             "version": VERSION,
             "source_sha256": view.source_hash,
@@ -121,6 +148,8 @@ class Locator:
         if set(issues) - {"unspecified_left_right"}:
             verdict["status"] = "needs_clarification"
             return verdict, [], None
+        if self.layers:
+            verdict["layer_map_sha256"] = self.layers.stamp
         hints = {
             k: opts[k] for k in ("point", "circle", "ellipse", "viewport", "screen_size", "marked", "window")
         }
@@ -131,6 +160,16 @@ class Locator:
         if state != "matched":
             verdict["status"] = state
             return verdict, [], None
+        if self.layers:
+            refused = self.layers.restrict(scope, opts.get("surface"), opts.get("bank"))
+            if refused:
+                verdict["status"] = refused
+                return verdict, [], None
+            if opts.get("bank"):
+                key = int(opts["bank"][0])
+                relation = next(r for r in self.layers.rows if r["id"] == key)
+                if relation["review"]:
+                    issues.append("tentative_local_order")
         verdict["scope"] = bbox(scope)
         picks, status = target_parts.candidates(
             view, self.evidence, request, scope, self.guard, point=opts["point"], limit=opts["limit"]
@@ -138,6 +177,10 @@ class Locator:
         if registration and registration.get("ring") and registration["ring"]["clipped"]:
             issues.append("partial_ring")
         verdict["candidates"] = [_describe(view, self.evidence, c, n) for n, c in enumerate(picks, 1)]
+        if self.layers:
+            for item, choice in zip(verdict["candidates"], picks, strict=True):
+                item["surfaces"] = np.unique(self.layers.owners[choice.sl][choice.mask]).tolist()
+                item["layer_veto_pixels"] = int(self.layers.veto[choice.sl][choice.mask].sum())
         verdict["status"] = "needs_clarification" if issues else status
         return verdict, picks, scope
 
@@ -273,7 +316,17 @@ def _spec(view, record, item, row, *, confirm_light):
 
 
 def confirm(
-    source, atlas, folder, output, *, candidate, shot=None, audit=None, protect=None, confirm_light=False
+    source,
+    atlas,
+    folder,
+    output,
+    *,
+    candidate,
+    shot=None,
+    audit=None,
+    protect=None,
+    confirm_light=False,
+    layer_map=None,
 ):
     """Recompute the chosen mask. An ordinal alone never authorizes another version."""
     folder, output = Path(folder), Path(output)
@@ -283,7 +336,7 @@ def confirm(
     record = read(folder / "location.json")
     if record.get("status") not in ("needs_confirmation", "needs_choice") or record.get("issues"):
         raise ValueError("Resolve the request or identify one unambiguous screenshot first")
-    picker = Locator(source, atlas, audit=audit, protect=protect)
+    picker = Locator(source, atlas, audit=audit, protect=protect, layer_map=layer_map)
     pending, items, scope = picker.plan(record["options"], shot)
     if pending != {k: v for k, v in record.items() if k != "files"}:
         raise ValueError("The instruction, inputs or candidate ranking changed")
@@ -301,7 +354,11 @@ def confirm(
     if not chosen:
         raise ValueError("Unknown candidate identifier")
     row, item = chosen[0]
+    if row.get("layer_veto_pixels") or len(row.get("surfaces", [])) > 1:
+        raise ValueError("Surface conflict or inferred overlap. Narrow and review the visible target")
     spec = _spec(view, pending, item, row, confirm_light=confirm_light)
+    if picker.layers:
+        spec["layer_map_sha256"] = picker.layers.stamp
     spec["location_sha256"] = stamp
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent, prefix=".confirm-") as temp:

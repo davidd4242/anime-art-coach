@@ -333,8 +333,8 @@ def load(path, space="auto", require_profile=False):
     return Raster(data, alpha, metadata)
 
 
-def save_srgb(path, data):
-    """Write a tagged PNG with exact integer RGB(A) samples, including 16 bit."""
+def png_srgb(data):
+    """Encode a tagged PNG with exact integer RGB(A) samples, also for OpenRaster."""
     if data.ndim != 3 or data.shape[2] not in (3, 4) or data.dtype not in (np.uint8, np.uint16):
         raise ValueError("Expected RGB or RGBA integer samples")
     cv = cv2.cvtColor(data, cv2.COLOR_RGBA2BGRA if data.shape[2] == 4 else cv2.COLOR_RGB2BGR)
@@ -347,5 +347,11 @@ def save_srgb(path, data):
         return struct.pack(">I", len(data)) + key + data + struct.pack(">I", zlib.crc32(key + data))
 
     tagged = chunk(b"sRGB", b"\0") + chunk(b"gAMA", struct.pack(">I", 45455))
+    return png[:33] + tagged + png[33:]
+
+
+def save_srgb(path, data):
+    """Write a new image without replacing an existing source."""
+    encoded = png_srgb(data)
     with Path(path).open("xb") as f:
-        f.write(png[:33] + tagged + png[33:])
+        f.write(encoded)
