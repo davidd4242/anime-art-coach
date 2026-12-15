@@ -525,7 +525,7 @@ def export(folder, source, model_hashes, colour, data, raw, maps, info, layers):
     return info_counts
 
 
-def run(source, output, models, *, layers=False):
+def run(source, output, models, *, layers=False, mechanics=None):
     """Analyze a single original. A failed run never publishes a partial inventory."""
     source, output = Path(source), Path(output)
     if output.exists():
@@ -539,7 +539,7 @@ def run(source, output, models, *, layers=False):
     _, raw, maps, info = observe.observe_master(source, models, Image.fromarray(plate))
     if 240 <= max(plate.shape[:2]) < 640:
         # Upsampling can help a parser recognise a cuff but cannot
-        # reconstruct detail. Retain the primary pose, ink and eye readings.
+        # reconstruct detail. Retain the primary pose, ink and native eye evidence.
         larger = _enlarge_for_materials(plate)
         _, tile, fields, metadata = observe.observe_master(source, models, Image.fromarray(larger))
         tile[tile[:, :, 3] == 0, :3] = 225
@@ -573,6 +573,24 @@ def run(source, output, models, *, layers=False):
             info,
             layers,
         )
+        if mechanics is not None:
+            from . import fold_evidence
+
+            target = folder / "mechanics"
+            summary = fold_evidence.build(
+                source,
+                folder,
+                target,
+                acceleration=mechanics["acceleration_g"],
+                compare=mechanics["compare"],
+                rgba=data,
+            )
+            report = read(folder / "inspection.json")
+            report["mechanics"] = mechanics
+            report["counts"]["mechanics"] = summary
+            report["files"].update({"mechanics/" + k: digest(target / k) for k in fold_evidence.FILES})
+            write(folder / "inspection.json", report)
+            counts["mechanics"] = summary
         if output.exists():
             raise FileExistsError("Output appeared during reading")
         folder.rename(output)
@@ -623,11 +641,22 @@ def verify(source, folder):
     }
     if report["layers"]:
         required.update(f"layers/{n}.png" for n in reading_paint.TONES[1:])
+    if "mechanics" in report:
+        from . import fold_evidence
+
+        required.update("mechanics/" + k for k in fold_evidence.FILES)
     check(set(report["files"]) == required, "Incomplete inventory")
     for name in sorted(required):
         f = folder / name
         check(f.is_file() and digest(f) == report["files"][name], "Changed or missing evidence: " + name)
     original = colourspace.load(source).rgba
+    if "mechanics" in report:
+        study = fold_evidence.verify(source, folder, folder / "mechanics", rgba=original)
+        options = read(folder / "mechanics/folds.json")["settings"]
+        check(
+            report["counts"]["mechanics"] == study and report["mechanics"] == options,
+            "Wrong fold study summary",
+        )
     h, w = original.shape[:2]
     check([w, h] == report["size"], "Mismatched image size")
     grid = Grid(w, h)

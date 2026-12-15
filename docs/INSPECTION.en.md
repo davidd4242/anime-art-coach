@@ -1,6 +1,6 @@
 # Read an illustration and review one edit at a time
 
-[简体中文](INSPECTION.md) · English
+[简体中文](INSPECTION.md) · English · [Projected fabric directions](FOLDS.md#projected-fabric-directions)
 
 Start with the current image. Read it, locate one requested change, review the selection, then measure the edited result again. Keep each pass in a new directory. The next pass uses a matching image and inventory only after visual acceptance.
 

@@ -260,10 +260,18 @@ class EvaluationTests(unittest.TestCase):
     def test_samples_are_bound_to_only_the_approved_examples(self):
         root = Path(__file__).resolve().parents[1]
         samples = sorted((root / "tests/inspection_samples").glob("*.json"))
-        self.assertEqual([p.name for p in samples], ["momo-checks.json", "starfish-checks.json"])
+        self.assertEqual(
+            [p.name for p in samples],
+            [f"{k}-{kind}.json" for k in ("momo", "starfish") for kind in ("axes", "checks")],
+        )
         for p in samples:
             item = read(p)
-            _validate(item["grid"], item["checks"])
+            if "checks" in item:
+                _validate(item["grid"], item["checks"])
+            else:
+                for a, b, c, d in item["folds"]:
+                    self.assertTrue(0 <= min(a, c) <= max(a, c) < item["grid"][0])
+                    self.assertTrue(0 <= min(b, d) <= max(b, d) < item["grid"][1])
             self.assertEqual(digest(root / "examples" / (p.stem.split("-")[0] + ".png")), item["sha256"])
 
     def test_refuse_invalid_probes_and_cross_image_scores(self):

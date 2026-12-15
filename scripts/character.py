@@ -25,6 +25,16 @@ def parser():
         for name in names:
             p.add_argument(name, type=Path)
 
+    def fold_options(p):
+        p.add_argument(
+            "--support-accel",
+            type=float,
+            nargs=2,
+            metavar=("AX", "AY"),
+            help="指定支点参考系的假设加速度，单位 g，向右和向下为正。0 0 表示静止",
+        )
+        p.add_argument("--compare-loads", action="store_true", help="另比较支点向左和向右各 0.5 g 的情况")
+
     def cel_options(p):
         p.add_argument("--lock-hue", action="store_true", help="确认有共同偏色时仍保持输入发色和肤色的色相")
         p.add_argument(
@@ -37,7 +47,14 @@ def parser():
 
     p = action("inspect", "只读原稿，输出原尺寸部位、骨架、发束、层序、受力与明暗证据", models=True)
     arguments(p, "source", "output")
+    p.add_argument("--mechanics", action="store_true", help="加做衣料平面应力和惯性假设分析")
+    fold_options(p)
     p.add_argument("--layers", action="store_true", help="另存按明暗角色分开的可见像素，不补画遮挡")
+    p = action("fold-directions", "复用读图记录，估计重力、惯性、牵拉和挤压下的衣褶方向")
+    arguments(p, "source", "inspection", "output")
+    fold_options(p)
+    p = action("verify-folds", "验证衣料网格归属、方向和受力平衡记录")
+    arguments(p, "source", "inspection", "output")
     p = action("verify-inspection", "核对自动读图结果、坐标和原稿摘要")
     arguments(p, "source", "output")
     p = action("inspect-point", "查询已核验读图中的部位、发束、色号与复核理由")
@@ -173,6 +190,15 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd in ("fold-directions", "verify-folds"):
+        from character_kit import fold_evidence, inspection
+
+        if cmd == "verify-folds":
+            inspection.verify(a.source, a.inspection)
+            return fold_evidence.verify(a.source, a.inspection, a.output)
+        return fold_evidence.run(
+            a.source, a.inspection, a.output, acceleration=a.support_accel, compare=a.compare_loads
+        )
     if cmd == "cycle-streak":
         from character_kit.streak import cycle
 
@@ -185,7 +211,10 @@ def run(a):
         from character_kit import inspection
 
         if cmd == "inspect":
-            return inspection.run(a.source, a.output, a.models, layers=a.layers)
+            options = None
+            if a.mechanics or a.support_accel is not None or a.compare_loads:
+                options = {"acceleration_g": a.support_accel, "compare": a.compare_loads}
+            return inspection.run(a.source, a.output, a.models, layers=a.layers, mechanics=options)
         if cmd == "inspect-point":
             return inspection.points(a.source, a.inspection, a.point)
         return inspection.verify(a.source, a.output)

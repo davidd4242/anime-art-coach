@@ -266,7 +266,7 @@ def recheck(before, atlas, selection, repair, output, models, *, protect=None):
         updated = parent / "inspection"
         # Re-run whole-image observations; an old atlas cannot be copied
         # onto a new image, even if the actual edit changed only one pixel.
-        inspection.run(result, updated, models)
+        inspection.run(result, updated, models, mechanics=read(atlas / "inspection.json").get("mechanics"))
         now = inspection.verify(result, updated)
         if (
             read(atlas / "inspection.json")["model_sha256"]

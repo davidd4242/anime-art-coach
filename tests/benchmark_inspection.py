@@ -37,7 +37,7 @@ def agreement(reference, smaller):
     return result
 
 
-def benchmark(source, original, probes, models, sizes):
+def benchmark(source, original, probes, models, sizes, *, fold_probes=None):
     native = score(source, original, probes)
     baseline = read(original / "inspection.json")
     rgba = colourspace.load(source).rgba
@@ -53,13 +53,20 @@ def benchmark(source, original, probes, models, sizes):
         "native_inventory_sha256": native["inspection_sha256"],
         "scales": [],
     }
+    if fold_probes is not None:
+        from score_folds import compare
+
+        extra = read(fold_probes)
+        if "mechanics" not in baseline or extra["sha256"] != baseline["source_sha256"]:
+            raise ValueError("Fold probes require an inspected original with matching mechanics")
+        result["fold_probes_sha256"] = digest(fold_probes)
     for label, n in zip(sizes, lengths, strict=True):
         with TemporaryDirectory(prefix="inspection-size-") as temp:
             out = Path(temp)
             src, dst, bound = out / "input.png", out / "reading", out / "probes.json"
             small = reduced(rgba, n)
             colourspace.save_srgb(src, small)
-            inspection.run(src, dst, models)
+            inspection.run(src, dst, models, mechanics=baseline.get("mechanics"))
             if read(dst / "inspection.json")["model_sha256"] != baseline["model_sha256"]:
                 raise ValueError("Reduced images require the original model weights")
             # Keep every point and the original coordinate grid unchanged.
@@ -75,6 +82,16 @@ def benchmark(source, original, probes, models, sizes):
                     "agreement": agreement(native, report),
                 }
             )
+            if fold_probes is not None:
+                study = read(dst / "mechanics/folds.json")
+                comparison = compare(
+                    read(dst / "structure.json"), study, item, dict(extra, sha256=item["sha256"])
+                )
+                result["scales"][-1]["folds"] = {
+                    "matched": comparison["matched"],
+                    "all": comparison["all"],
+                    "original": comparison["original"],
+                }
     if digest(source) != native["source_sha256"] or digest(probes) != native["probes_sha256"]:
         raise ValueError("Source or evaluation probes changed during benchmark")
     return result
@@ -86,9 +103,12 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     parser.add_argument("--models", type=Path, default=Path(__file__).resolve().parents[1] / "models/studio")
     parser.add_argument("--sizes", nargs="+", default=["half", "400"])
+    parser.add_argument("--fold-probes", type=Path)
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new output file")
-    record = benchmark(args.source, args.original, args.probes, args.models, args.sizes)
+    record = benchmark(
+        args.source, args.original, args.probes, args.models, args.sizes, fold_probes=args.fold_probes
+    )
     write(args.output, record)
     print([(a["size"], a["agreement"]["material"]) for a in record["scales"]])
