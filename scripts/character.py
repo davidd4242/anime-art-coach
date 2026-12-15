@@ -134,6 +134,22 @@ def parser():
     arguments(p, "source", "inspection", "layer_map", "output")
     p.add_argument("--edit-lock", type=Path, help="另加原尺寸只读区域，不影响识别")
     p.add_argument("--ora", action="store_true", help="另存可见原像素的 ORA 分层")
+    p = action("advise-occlusion", "实验功能。在第六版未定交界上对照同画证据，单独输出建议")
+    arguments(p, "source", "inspection", "layer_map", "output")
+    reader = p.add_mutually_exclusive_group()
+    reader.add_argument("--local-vision", help="可选。只用已安装的本机模型读取一张合并复核图")
+    reader.add_argument("--replay", type=Path, help="重放与本版绑定的 vision.json，不请求视觉模型")
+    p.add_argument("--vision-port", type=int, default=11434)
+    p.add_argument("--limit", type=int, choices=range(9), default=6, help="复核图的接缝数上限")
+    p.add_argument(
+        "--pair",
+        nargs=4,
+        action="append",
+        type=int,
+        default=[],
+        metavar=("X", "Y", "U", "V"),
+        help="完成全部推理后比较两点的原判与建议，不影响候选选择",
+    )
     p = action("verify-layers", "核验局部关系、曲线遮挡和实际 ORA 图层，可同时查看原生点")
     arguments(p, "source", "inspection", "layer_map")
     p.add_argument("--previous", type=Path, help="复核前的直接上版图层，核对既有保护和新改判")
@@ -316,6 +332,20 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd == "advise-occlusion":
+        from character_kit import contact_advice
+
+        return contact_advice.run(
+            a.source,
+            a.inspection,
+            a.layer_map,
+            a.output,
+            model=a.local_vision,
+            port=a.vision_port,
+            replay=a.replay,
+            limit=a.limit,
+            pairs=a.pair,
+        )
     if cmd in ("scene-guide", "scene-profile", "read-scene"):
         from character_kit import scene_vision, scene_workflow
 

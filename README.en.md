@@ -8,6 +8,8 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 ## Character and rendering studies
 
+[Optional experiment · Contact advice](docs/CONTACT-ADVICE.md#english) reviews previously undecided seams in a separate report.
+
 [Round 23 · Local occlusion across drawing styles](docs/NATIVE-OCCLUSION.md#english) revisits native contacts, separates fragment hints from direct evidence and preserves the previous editing limits.
 
 [Round 22 · Whole-image recognition and self-correction](docs/WHOLE-SCENE.md#english) reads the entire figure first, checks visible pigment and local contacts, and preserves editing restrictions independently of the revised labels.
