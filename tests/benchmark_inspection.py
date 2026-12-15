@@ -37,7 +37,7 @@ def agreement(reference, smaller):
     return result
 
 
-def benchmark(source, original, probes, models, sizes, *, fold_probes=None):
+def benchmark(source, original, probes, models, sizes, *, fold_probes=None, paint_probes=None):
     native = score(source, original, probes)
     baseline = read(original / "inspection.json")
     rgba = colourspace.load(source).rgba
@@ -60,6 +60,13 @@ def benchmark(source, original, probes, models, sizes, *, fold_probes=None):
         if "mechanics" not in baseline or extra["sha256"] != baseline["source_sha256"]:
             raise ValueError("Fold probes require an inspected original with matching mechanics")
         result["fold_probes_sha256"] = digest(fold_probes)
+    if paint_probes is not None:
+        import score_paint
+
+        native_points = read(paint_probes)
+        score_paint.validate(source, native_points)
+        result["paint_probes_sha256"] = digest(paint_probes)
+        result["native_paint"] = score_paint.measure(original, native_points)
     for label, n in zip(sizes, lengths, strict=True):
         with TemporaryDirectory(prefix="inspection-size-") as temp:
             out = Path(temp)
@@ -88,6 +95,10 @@ def benchmark(source, original, probes, models, sizes, *, fold_probes=None):
                     read(dst / "structure.json"), study, item, dict(extra, sha256=item["sha256"])
                 )
                 result["scales"][-1]["folds"] = comparison
+            if paint_probes is not None:
+                result["scales"][-1]["native_paint"] = score_paint.measure(dst, native_points)
+    if paint_probes is not None and digest(paint_probes) != result["paint_probes_sha256"]:
+        raise ValueError("Paint probes changed during benchmark")
     if digest(source) != native["source_sha256"] or digest(probes) != native["probes_sha256"]:
         raise ValueError("Source or evaluation probes changed during benchmark")
     return result
@@ -100,11 +111,18 @@ if __name__ == "__main__":
     parser.add_argument("--models", type=Path, default=Path(__file__).resolve().parents[1] / "models/studio")
     parser.add_argument("--sizes", nargs="+", default=["half", "400"])
     parser.add_argument("--fold-probes", type=Path)
+    parser.add_argument("--paint-probes", type=Path)
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new output file")
     record = benchmark(
-        args.source, args.original, args.probes, args.models, args.sizes, fold_probes=args.fold_probes
+        args.source,
+        args.original,
+        args.probes,
+        args.models,
+        args.sizes,
+        fold_probes=args.fold_probes,
+        paint_probes=args.paint_probes,
     )
     write(args.output, record)
     print([(a["size"], a["agreement"]["material"]) for a in record["scales"]])

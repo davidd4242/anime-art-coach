@@ -5,11 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import cv2
 import numpy as np
 from PIL import Image
 from studio_grid import expand
 
-from . import colourspace, inspection
+from . import colourspace, inspection, paint_native
 from .observe import digest, read, save, write
 
 
@@ -108,12 +109,13 @@ def scope(atlas, source, spec):
         Image.open(folder / "lock_id.png") as h,
         Image.open(folder / "review.png") as q,
     ):
-        owner, lock, safe = np.asarray(p), np.asarray(h), np.asarray(q) == 0
+        owner, lock, flags = np.asarray(p), np.asarray(h), np.asarray(q)
+    safe = flags == 0
     parts = {row["id"]: row["family"] for row in read(folder / "parts.json")}
     geo = read(folder / "structure.json")
     locks = {t["id"]: t["part_id"] for t in geo["tracks"] if t["pixels"]}
 
-    def subset(mark, region):
+    def subset(mark, region, *, include_context=False):
         selected = region.get("part_ids")
         if (
             not isinstance(selected, list)
@@ -122,6 +124,38 @@ def scope(atlas, source, spec):
         ):
             raise ValueError("Specify visible part_ids from this inspection")
         keep = mark & safe & np.isin(owner, selected)
+        confirmed = None
+        if region.get("confirm_light_mark") is True:
+            # Explicit visual confirmation resolves only the light-mark
+            # ambiguity at this spot. No other review flag can be overridden.
+            if (
+                len(spec["regions"]) != 1
+                or len(selected) != 1
+                or parts[selected[0]] != "hair"
+                or "colour_seed" not in region
+                or "paint_analysis" not in read(folder / "inspection.json")
+            ):
+                raise ValueError("Confirm exactly one sampled light mark on a hair part")
+            x, y = region["colour_seed"]["xy"]
+            with Image.open(folder / "paint_evidence.png") as pic:
+                evidence = np.asarray(pic)
+            active = np.uint8(
+                mark
+                & (flags == 64)
+                & (owner == selected[0])
+                & (lock > 0)
+                & (evidence == paint_native.ISOLATED)
+            )
+            if (
+                type(x) is not int
+                or type(y) is not int
+                or not (0 <= x < mark.shape[1] and 0 <= y < len(mark))
+                or not active[y, x]
+            ):
+                raise ValueError("Seed is not an eligible confirmed light mark")
+            cv2.floodFill(active, None, (x, y), 2, flags=4)
+            confirmed = active == 2
+            keep |= confirmed
         if "colour_seed" in region and len(selected) == 1 and parts[selected[0]] == "hair":
             keep &= _reachable_locks(lock, keep, region["colour_seed"]["xy"], geo["hair_contacts"])
         if "lock_ids" in region:
@@ -137,6 +171,8 @@ def scope(atlas, source, spec):
                 raise ValueError("A requested lock is not visible at this target")
         if not set(selected).issubset(np.unique(owner[keep])):
             raise ValueError("A requested part is not visible at this target")
+        if confirmed is not None and not include_context:
+            keep &= confirmed
         return keep
 
     return subset, stamp

@@ -13,7 +13,15 @@ from PIL import Image
 from scipy.ndimage import find_objects
 from studio_grid import Grid
 
-from . import brush, colourspace, observe, pigments, reading_paint, reading_structure
+from . import (
+    brush,
+    colourspace,
+    observe,
+    paint_native,
+    pigments,
+    reading_paint,
+    reading_structure,
+)
 from . import visible_parts as vp
 from .observe import digest, hex_value, read, save, write
 
@@ -390,6 +398,11 @@ def export(folder, source, model_hashes, colour, data, raw, maps, info, layers):
     c = Coordinates((w, h), raw.shape[:2])
     low, geo, names, features, profiles, reassigned = analyze(master, raw, maps, info)
     planes = _native_planes(c, low, data[:, :, 3], info["canvas"])
+    measures = landmarks(info, c)
+    evidence, paint_info = paint_native.refine(
+        master, raw, planes, low, features, profiles, measures["face"]["eyes"], geo["hair_contacts"]
+    )
+    save(folder / "paint_evidence.png", evidence)
     parts = _part_table(
         master,
         planes["part_id"],
@@ -410,7 +423,6 @@ def export(folder, source, model_hashes, colour, data, raw, maps, info, layers):
     counts = _areas(planes["lock_id"])
     for row in geometry["tracks"]:
         row["pixels"] = int(counts[row["id"]]) if row["id"] < len(counts) else 0
-    measures = landmarks(info, c)
     for name, plane in planes.items():
         save(folder / (name + ".png"), plane)
     _hair_context(folder, planes, info["source_sha256"], [w, h])
@@ -467,6 +479,7 @@ def export(folder, source, model_hashes, colour, data, raw, maps, info, layers):
                 ]
             )
     reading_views.draw(folder, master, planes, parts, geometry, measures)
+    reading_views.marks(folder, planes, evidence)
     subject = planes["material"] > 0
     visible = int(subject.sum())
     info_counts = {
@@ -501,6 +514,7 @@ def export(folder, source, model_hashes, colour, data, raw, maps, info, layers):
         "authorizes_edit": False,
         "material_names": vp.FAMILIES,
         "paint_names": reading_paint.TONES,
+        "paint_analysis": paint_info,
         "feature_names": features,
         "review_bits": vp.REASONS,
         "counts": info_counts,
@@ -641,6 +655,8 @@ def verify(source, folder):
     }
     if report["layers"]:
         required.update(f"layers/{n}.png" for n in reading_paint.TONES[1:])
+    if "paint_analysis" in report:
+        required.update({"paint_evidence.png", "views/marks.png"})
     if "mechanics" in report:
         from . import fold_evidence
 
@@ -692,6 +708,11 @@ def verify(source, folder):
         int(mat.max()) < len(vp.FAMILIES) and int(tone.max()) < len(reading_paint.TONES), "Unexpected label"
     )
     check(np.array_equal(tone > 0, vis), "Paint coverage mismatch")
+    if "paint_analysis" in report:
+        with Image.open(folder / "paint_evidence.png") as f:
+            paint_native.validate(
+                np.asarray(f), planes, report["paint_analysis"], read(folder / "brush.json")
+            )
     if report["background"] != "edge_connected_paper_estimate":
         check(np.array_equal(vis, ~invisible), "Missing visible pixels")
     check(int(planes["feature_id"].max()) < len(report["feature_names"]), "Unknown eye feature")
@@ -816,7 +837,7 @@ def points(source, folder, coordinates):
     rows = {r["id"]: r for r in read(folder / "parts.json")}
     geo = read(folder / "structure.json")
     samples = {}
-    for name in PLANES:
+    for name in PLANES + (("paint_evidence",) if "paint_analysis" in report else ()):
         with Image.open(folder / (name + ".png")) as image:
             samples[name] = [image.getpixel((x, y)) for x, y in coordinates]
     pixels = colourspace.load(source).rgba
@@ -846,6 +867,9 @@ def points(source, folder, coordinates):
                 "part": rows.get(owner, {}).get("part"),
                 "material": vp.FAMILIES[fields["material"]],
                 "paint": reading_paint.TONES[fields["paint"]],
+                "paint_reason": paint_native.REASONS[fields["paint_evidence"]]
+                if "paint_evidence" in fields
+                else None,
                 "feature": report["feature_names"][fields["feature_id"]],
                 "lock_id": fields["lock_id"],
                 "motif_id": fields["motif_id"],

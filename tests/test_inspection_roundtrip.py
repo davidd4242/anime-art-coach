@@ -96,7 +96,7 @@ class InspectionRoundTrip(unittest.TestCase):
 
     def test_exact_native_layers_and_point_lookup(self):
         rec = inspection.verify(self.source, self.atlas)
-        self.assertEqual(rec["verified_files"], 33)
+        self.assertEqual(rec["verified_files"], 35)
         result = inspection.points(self.source, self.atlas, [[22, 35], [0, 0], [60, 42], [20, 40], [9, 3]])
         self.assertFalse(result["authorizes_edit"])
         a, b, c, d, e = result["points"]
@@ -407,6 +407,10 @@ class InspectionRoundTrip(unittest.TestCase):
         write(spec, target)
         selection = self.root / "selected"
         out = self.root / "trial"
+        with self.assertRaisesRegex(ValueError, "reliable hair"):
+            repair.make_request(source, spec, self.root / "not-confirmed", inspection=atlas)
+        area["confirm_light_mark"] = True
+        write(spec, target)
         request = repair.make_request(source, spec, selection, inspection=atlas)
         self.assertEqual(request["pixels"], 30)
         summary = streak.cycle(source, atlas, selection, out, None)
@@ -470,3 +474,76 @@ class InspectionRoundTrip(unittest.TestCase):
         ):
             recheck.recheck(self.source, self.atlas, selection, edit, self.root / "wrong", None)
         self.assertFalse((self.root / "wrong").exists())
+
+    def test_isolated_light_confirmation_cannot_bypass_other_flags_or_exclusion(self):
+        src = self.root / "two.png"
+        issued = self.raw.copy()
+        issued[32:50, 20:22, :3] = 248
+        issued[68:87, 20:22, :3] = 248
+        save(src, issued)
+        atlas = self.root / "two"
+        inspection.run(src, atlas, None)
+        query = inspection.points(src, atlas, [[20, 36], [20, 40], [20, 76]])
+        first, blocked, last = query["points"]
+        self.assertEqual([first["paint_reason"], last["paint_reason"]], ["isolated_light_mark"] * 2)
+        self.assertIn("weak_view_support", blocked["review"])
+        row = {
+            "part_ids": [first["part_id"]],
+            "polygons": [[[8, 22], [35, 22], [35, 92], [8, 92]]],
+            "colour_seed": {"xy": [20, 36], "delta_e76": 6},
+            "confirm_light_mark": True,
+        }
+        spec = {
+            "source_sha256": digest(src),
+            "size": [80, 110],
+            "inspection_sha256": query["inspection_sha256"],
+            "instruction": "One confirmed light stroke",
+            "regions": [row],
+        }
+        verdict = self.root / "approved.json"
+        write(verdict, spec)
+        repair.make_request(src, verdict, self.root / "one", inspection=atlas)
+        mask = plane(self.root / "one/allowed.png") > 0
+        self.assertTrue(mask[36, 20])
+        self.assertFalse(mask[39:].any())
+        row["colour_seed"]["xy"] = [20, 40]
+        write(verdict, spec)
+        with self.assertRaisesRegex(ValueError, "eligible"):
+            repair.make_request(src, verdict, self.root / "rejected", inspection=atlas)
+        row["colour_seed"]["xy"] = [20, 76]
+        spec["exclude"] = [[[18, 70], [24, 70], [24, 79], [18, 79]]]
+        write(verdict, spec)
+        with self.assertRaisesRegex(ValueError, "eligible"):
+            repair.make_request(src, verdict, self.root / "masked", inspection=atlas)
+        with self.assertRaisesRegex(ValueError, "inspection"):
+            repair.make_request(src, verdict, self.root / "stale")
+
+    def test_changed_paint_evidence_is_rejected_even_if_digest_was_regenerated(self):
+        from character_kit import paint_native
+
+        f = self.atlas / "paint_evidence.png"
+        updated = plane(f).copy()
+        updated[51, 50] = paint_native.INK
+        save(f, updated)
+        info = read(self.atlas / "inspection.json")
+        info["files"][f.name] = digest(f)
+        write(self.atlas / "inspection.json", info)
+        with self.assertRaisesRegex(ValueError, "Paint evidence"):
+            inspection.verify(self.source, self.atlas)
+
+    def test_v15_inventories_still_verify_and_do_not_offer_light_mark_confirmation(self):
+        info = read(self.atlas / "inspection.json")
+        del info["paint_analysis"]
+        for file in ("views/marks.png", "paint_evidence.png"):
+            (self.atlas / file).unlink()
+            del info["files"][file]
+        write(self.atlas / "inspection.json", info)
+        self.assertEqual(inspection.verify(self.source, self.atlas)["verified_files"], 33)
+        self.assertIsNone(inspection.points(self.source, self.atlas, [[20, 35]])["points"][0]["paint_reason"])
+        spec = self.describe(self.source, self.atlas)
+        spec["regions"][0].update(confirm_light_mark=True, colour_seed={"xy": [20, 35], "delta_e76": 4})
+        write(self.root / "no-proof.json", spec)
+        with self.assertRaisesRegex(ValueError, "Confirm exactly"):
+            repair.make_request(
+                self.source, self.root / "no-proof.json", self.root / "try", inspection=self.atlas
+            )

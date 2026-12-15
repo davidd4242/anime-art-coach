@@ -1,0 +1,394 @@
+{
+  "sha256": "ffe3fc7b8f1cccc714a79cce523d4fe407caabc1f39db91c088446ae82174bde",
+  "size": [
+    997,
+    1578
+  ],
+  "probes": [
+    {
+      "key": "B01",
+      "role": "base",
+      "area": "face",
+      "xy": [
+        532,
+        281
+      ],
+      "split": "check",
+      "rgb": "#f1d2ca",
+      "alpha": 253
+    },
+    {
+      "key": "B02",
+      "role": "base",
+      "area": "hair",
+      "xy": [
+        511,
+        150
+      ],
+      "split": "check",
+      "rgb": "#f7c6d0",
+      "alpha": 253
+    },
+    {
+      "key": "B03",
+      "role": "base",
+      "area": "top",
+      "xy": [
+        551,
+        587
+      ],
+      "split": "check",
+      "rgb": "#d1dbe9",
+      "alpha": 254
+    },
+    {
+      "key": "B04",
+      "role": "base",
+      "area": "skirt",
+      "xy": [
+        464,
+        793
+      ],
+      "split": "check",
+      "rgb": "#fbc6d3",
+      "alpha": 253
+    },
+    {
+      "key": "B05",
+      "role": "base",
+      "area": "skin",
+      "xy": [
+        418,
+        881
+      ],
+      "split": "check",
+      "rgb": "#fbe5dd",
+      "alpha": 253
+    },
+    {
+      "key": "B06",
+      "role": "base",
+      "area": "sock",
+      "xy": [
+        408,
+        998
+      ],
+      "split": "check",
+      "rgb": "#f2e7eb",
+      "alpha": 254
+    },
+    {
+      "key": "B07",
+      "role": "base",
+      "area": "trim",
+      "xy": [
+        480,
+        448
+      ],
+      "split": "check",
+      "rgb": "#fcc3d0",
+      "alpha": 254
+    },
+    {
+      "key": "B08",
+      "role": "base",
+      "area": "shoe",
+      "xy": [
+        354,
+        1510
+      ],
+      "split": "check",
+      "rgb": "#675a68",
+      "alpha": 253
+    },
+    {
+      "key": "S01",
+      "role": "shadow",
+      "area": "knee",
+      "xy": [
+        616,
+        1142
+      ],
+      "split": "check",
+      "rgb": "#d6b0a9",
+      "alpha": 253
+    },
+    {
+      "key": "S02",
+      "role": "shadow",
+      "area": "thigh",
+      "xy": [
+        443,
+        850
+      ],
+      "split": "check",
+      "rgb": "#b48279",
+      "alpha": 253
+    },
+    {
+      "key": "S03",
+      "role": "shadow",
+      "area": "thigh",
+      "xy": [
+        539,
+        850
+      ],
+      "split": "check",
+      "rgb": "#b38077",
+      "alpha": 253
+    },
+    {
+      "key": "S04",
+      "role": "shadow",
+      "area": "sleeve",
+      "xy": [
+        215,
+        424
+      ],
+      "split": "check",
+      "rgb": "#6b738f",
+      "alpha": 253
+    },
+    {
+      "key": "S05",
+      "role": "shadow",
+      "area": "top",
+      "xy": [
+        404,
+        670
+      ],
+      "split": "check",
+      "rgb": "#868faa",
+      "alpha": 253
+    },
+    {
+      "key": "S06",
+      "role": "shadow",
+      "area": "skirt",
+      "xy": [
+        426,
+        798
+      ],
+      "split": "check",
+      "rgb": "#c4879c",
+      "alpha": 253
+    },
+    {
+      "key": "S07",
+      "role": "shadow",
+      "area": "sock",
+      "xy": [
+        351,
+        1302
+      ],
+      "split": "check",
+      "rgb": "#c0b2c1",
+      "alpha": 253
+    },
+    {
+      "key": "S08",
+      "role": "shadow",
+      "area": "hair",
+      "xy": [
+        418,
+        278
+      ],
+      "split": "check",
+      "rgb": "#a05e71",
+      "alpha": 253
+    },
+    {
+      "key": "H01",
+      "role": "highlight",
+      "area": "eye",
+      "xy": [
+        476,
+        251
+      ],
+      "split": "check",
+      "rgb": "#f9f0f6",
+      "alpha": 253
+    },
+    {
+      "key": "H02",
+      "role": "highlight",
+      "area": "eye",
+      "xy": [
+        552,
+        230
+      ],
+      "split": "check",
+      "rgb": "#fffaf7",
+      "alpha": 254
+    },
+    {
+      "key": "H03",
+      "role": "highlight",
+      "area": "hair",
+      "xy": [
+        477,
+        105
+      ],
+      "split": "check",
+      "rgb": "#fcf4f2",
+      "alpha": 254
+    },
+    {
+      "key": "H04",
+      "role": "highlight",
+      "area": "hair",
+      "xy": [
+        546,
+        117
+      ],
+      "split": "check",
+      "rgb": "#fddbe0",
+      "alpha": 254
+    },
+    {
+      "key": "H05",
+      "role": "highlight",
+      "area": "nose",
+      "xy": [
+        518,
+        271
+      ],
+      "split": "check",
+      "rgb": "#fdece5",
+      "alpha": 253
+    },
+    {
+      "key": "H06",
+      "role": "highlight",
+      "area": "metal",
+      "xy": [
+        598,
+        116
+      ],
+      "split": "check",
+      "rgb": "#f4fcff",
+      "alpha": 253
+    },
+    {
+      "key": "H07",
+      "role": "highlight",
+      "area": "bracelet",
+      "xy": [
+        578,
+        917
+      ],
+      "split": "check",
+      "rgb": "#fdfcfc",
+      "alpha": 253
+    },
+    {
+      "key": "H08",
+      "role": "highlight",
+      "area": "shoe",
+      "xy": [
+        349,
+        1528
+      ],
+      "split": "check",
+      "rgb": "#bfdffd",
+      "alpha": 254
+    },
+    {
+      "key": "L01",
+      "role": "line",
+      "area": "hat",
+      "xy": [
+        484,
+        94
+      ],
+      "split": "check",
+      "rgb": "#23131a",
+      "alpha": 254
+    },
+    {
+      "key": "L02",
+      "role": "line",
+      "area": "eye",
+      "xy": [
+        475,
+        246
+      ],
+      "split": "check",
+      "rgb": "#272020",
+      "alpha": 253
+    },
+    {
+      "key": "L03",
+      "role": "line",
+      "area": "jaw",
+      "xy": [
+        537,
+        326
+      ],
+      "split": "check",
+      "rgb": "#905748",
+      "alpha": 253
+    },
+    {
+      "key": "L04",
+      "role": "line",
+      "area": "neck",
+      "xy": [
+        512,
+        355
+      ],
+      "split": "check",
+      "rgb": "#0a0201",
+      "alpha": 252
+    },
+    {
+      "key": "L05",
+      "role": "line",
+      "area": "bow",
+      "xy": [
+        461,
+        537
+      ],
+      "split": "check",
+      "rgb": "#554d61",
+      "alpha": 253
+    },
+    {
+      "key": "L06",
+      "role": "line",
+      "area": "skirt",
+      "xy": [
+        461,
+        766
+      ],
+      "split": "check",
+      "rgb": "#644459",
+      "alpha": 253
+    },
+    {
+      "key": "L07",
+      "role": "line",
+      "area": "boot",
+      "xy": [
+        349,
+        1463
+      ],
+      "split": "check",
+      "rgb": "#231b24",
+      "alpha": 253
+    },
+    {
+      "key": "L08",
+      "role": "line",
+      "area": "thigh",
+      "xy": [
+        553,
+        995
+      ],
+      "split": "check",
+      "rgb": "#cea19a",
+      "alpha": 255
+    }
+  ],
+  "schema": "paint-points-1"
+}

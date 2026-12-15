@@ -66,7 +66,10 @@ def make_request(source, review, output, *, layers=None, inspection=None, protec
         guard, guard_hash = recheck.protection(protect, source, inspection, raw.shape[:2])
     if inspection is None and (
         "inspection_sha256" in spec
-        or any("part_ids" in r or "lock_ids" in r or "colour_seed" in r for r in spec["regions"])
+        or any(
+            "part_ids" in r or "lock_ids" in r or "colour_seed" in r or "confirm_light_mark" in r
+            for r in spec["regions"]
+        )
     ):
         raise ValueError("Use --inspection to apply the requested part constraints")
 

@@ -2,6 +2,8 @@
 
 [简体中文](OPERATIONS.md) · English
 
+See [native paint evidence](../../docs/PAINT-INSPECTION.md#native-paint-evidence) for tone and stroke analysis. Inspect `paint_reason` before drawing any conclusion. Never authorize an edit solely from a predicted highlight or isolated light mark.
+
 For folds, inspect the [primary visual lines](../../docs/FOLDS.md#projected-fabric-directions) first. Mechanical suggestions are secondary and cannot replace or redirect a visible line.
 
 Open the extracted project root in Codex and ask the assistant to read this guide and the [usage guide](../../docs/USAGE.en.md). The Python renderer works locally without an image-generation service.

@@ -150,8 +150,8 @@ def cycle(source, atlas, selection, output, models, *, protect=None):
     scope_crop[t:b, l:r] = True
     if support is not None:
         scope_crop &= ~support
-    connected = scope(scope_crop, target)
-    if not np.array_equal(mask & approved & connected, mask):
+    connected = scope(scope_crop, target, include_context=True)
+    if not np.array_equal(scope(mask & approved & connected, target), mask):
         raise ValueError("Selection outside confirmed hair tracks")
     sl = np.s_[t:b, l:r]
 
@@ -161,6 +161,10 @@ def cycle(source, atlas, selection, output, models, *, protect=None):
 
     tracks = plane("lock_id")
     eligible = (plane("material") == visible_parts.HAIR) & (plane("review") == 0)
+    if target.get("confirm_light_mark") is True:
+        # Only the actual, independently verified target becomes writable.
+        # Untouched ambiguous marks are never donors.
+        eligible |= mask[sl]
     if support is not None:
         eligible &= ~support[sl]
     original = colourspace.load(source).rgba

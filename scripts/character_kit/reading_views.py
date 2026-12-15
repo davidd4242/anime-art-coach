@@ -33,6 +33,29 @@ TONE_COLOURS = np.uint8(
     ]
 )
 INK = "#183143"
+
+
+def marks(folder, planes, evidence):
+    """Native pixel preview. Distinguish unresolved light marks from glints."""
+    from . import paint_native
+
+    colours = np.uint8(
+        [
+            [236, 241, 244],
+            [215, 224, 230],
+            [152, 168, 179],
+            [242, 142, 20],
+            [23, 47, 70],
+            [190, 203, 207],
+            [161, 161, 173],
+        ]
+    )
+    image = colours[planes["paint"]]
+    image[evidence == paint_native.ISOLATED] = [167, 52, 126]
+    image[evidence == paint_native.GLINT] = [0, 133, 122]
+    Image.fromarray(image).save(folder / "views" / "marks.png")
+
+
 FOLD_COLOURS = {
     "pull": "#08795f",
     "compression": "#b23762",

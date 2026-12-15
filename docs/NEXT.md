@@ -1,5 +1,7 @@
 # 第十四轮验证与待推进事项
 
+当前只读分色与复核入口见[第十六轮原尺寸识别](PAINT-INSPECTION.md)。 [Round 16 paint evidence](PAINT-INSPECTION.md#native-paint-evidence)
+
 后续进展见[第十五轮自动读图与逐项修复](INSPECTION.md)。下文保留原始基线和限制。 [Round 15 inspection guide](INSPECTION.en.md)
 
 [色彩校准](CALIBRATION.md) · [角色与画法工具](CHARACTER.md) · [局部修色](COLOUR.md) · [English](#next-steps)

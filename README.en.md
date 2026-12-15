@@ -8,6 +8,8 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 ## Character and rendering studies
 
+[Round 16 · Native paint evidence](docs/PAINT-INSPECTION.md#native-paint-evidence) adds local pigment references, connected shadow edges and original-resolution stroke checks to `inspect`. Query `paint_reason` through `inspect-point`. Isolated light strokes require review.
+
 [Round 15 · Inspection and local review](docs/INSPECTION.en.md) covers read-only analysis, point queries, visible-part constraints, cumulative protection and post-edit checks. A confirmed isolated streak on red hair can run through one complete cycle. Other repairs can supply an aligned local patch.
 
 Use `inspect --mechanics --compare-loads` to compare [projected fold directions](docs/FOLDS.md#projected-fabric-directions) under stationary, lateral and outline-based loading assumptions. Mechanical suggestions reference weak visual cues separately and leave primary lines unchanged.
