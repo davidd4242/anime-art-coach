@@ -63,7 +63,7 @@ def _translate(pt, offset, shape):
     return (x, y)
 
 
-def _barrier(frame, chosen, *, spill=False):
+def _barrier(frame, chosen, *, spill=False, separate_pigment=False):
     """Keep strokes continuing outside the selected stain, including antialiased ink."""
     n, components, stats, _ = cv2.connectedComponentsWithStats(frame.ink.astype("u1"))
     exterior = np.bincount(components[~chosen], minlength=n)
@@ -75,7 +75,12 @@ def _barrier(frame, chosen, *, spill=False):
         # An isolated trough may be the core of a dark spill. Release it
         # only if the *surrounding stain* supports the same pigment vector.
         # A line leaving the mask or sitting on a different hue stays ink.
-        faint = frame.ink & chosen & (exterior[components] == 0) & ~strong
+        enclosed = frame.ink & chosen & (exterior[components] == 0)
+        faint = enclosed & ~strong
+        if separate_pigment:
+            # Inspect, but never release, a black nib or a narrow line.
+            broad = stats[:, 4] / np.maximum(length, 1) >= 1.6 * frame.pen
+            faint |= enclosed & broad[components] & (frame.lab[..., 0] >= 14)
         fit = surface(frame, chosen) if faint.any() else None
         if fit is not None:
             residual = frame.lab - fit[0]
@@ -86,6 +91,19 @@ def _barrier(frame, chosen, *, spill=False):
                 amount = np.sum(residual * direction, axis=-1) / (depth * depth)
                 normal = norm(residual - amount[..., None] * direction)
                 supported = (amount > 0.33) & (amount < 1.42) & (normal < max(2.1, 0.13 * depth))
+                if separate_pigment:
+                    # Strong shadows can resemble ink in dark skin or fabric.
+                    # Demand agreement with a broad coloured patch *outside*
+                    # the ridge. A narrow line leaving the region stays ink.
+                    stable = (
+                        chroma >= 12
+                        and direction[0] < -10
+                        and (supported & chosen & ~frame.ink).sum() > 0.50 * chosen.sum()
+                    )
+                    if not stable:
+                        faint &= ~strong
+                    else:
+                        faint &= ~strong | ((normal < 0.10 * depth) & (amount > 0.6))
                 if (supported & chosen & ~frame.ink).sum() >= 0.20 * chosen.sum():
                     fixed &= ~(faint & supported)
     return frame.ink & (~chosen | fixed)
@@ -151,6 +169,7 @@ def restore(
     protected=None,
     linked=False,
     core=None,
+    separate_pigment=False,
 ):
     """Input is an explicit write mask. No automatic expansion or edits to another surface."""
     if (
@@ -188,7 +207,7 @@ def restore(
     valid = frame.valid
     # An abrupt local dark stain may masquerade as ink. A drawn line that
     # continues across the selection remains a barrier on both sides.
-    ink = _barrier(frame, chosen, spill=kind == "bleed")
+    ink = _barrier(frame, chosen, spill=kind == "bleed", separate_pigment=separate_pigment)
     donor, receiver = (_translate(p, (l, t), chosen.shape) for p in (donor_xy, receiver_xy))
     if donor_xy is not None and (
         kind != "bleed"

@@ -149,43 +149,83 @@ def fix(
     donor=None,
     receiver=None,
     edit_lock=None,
+    review_dir=None,
+    compare=False,
+    proposal=None,
 ):
     """An explicit id selects a fresh matching prediction. Never trust a mutable report."""
-    if (candidate is None) == (mask is None):
-        raise ValueError("Select one candidate or provide a permission mask")
+    if sum(x is not None for x in (candidate, mask, proposal)) != 1:
+        raise ValueError("Select one candidate, localized proposal or permission mask")
     image, digest = _load(source)
+    if review_dir is not None and candidate is None:
+        raise ValueError("A judgement binds one candidate, not a replacement mask")
     rgba = image.rgba
     shape = rgba.shape[:2]
     lock = None if edit_lock is None else _mask(edit_lock, shape, locked=True)
     linked = False
     core = None
-    if candidate is not None:
+    ruling = None
+    localized = None
+    if proposal is not None:
+        from . import colour_localize
+
+        if any(x is not None for x in (kind, donor, receiver)):
+            raise ValueError("The proposal already specifies the sampling points and class")
+        selection, localized = colour_localize.checked(rgba, digest, proposal)
+        kind = localized["kind"]
+    elif candidate is not None:
         if any(x is not None for x in (kind, donor, receiver)):
             raise ValueError("A candidate already specifies the kind and sampling direction")
-        matches = [r for r, meta in _unique(rgba, digest) if meta["id"] == candidate]
-        if len(matches) != 1:
-            raise ValueError("Candidate does not match this original and detector")
-        row = matches[0]
+        if review_dir is not None:
+            from . import colour_ruling
+
+            row, ruling = colour_ruling.selected(rgba, digest, review_dir, candidate)
+        else:
+            matches = [r for r, meta in _unique(rgba, digest) if meta["id"] == candidate]
+            if len(matches) != 1:
+                raise ValueError("Candidate does not match this original and detector")
+            row = matches[0]
         selection = _native(shape, row, "mask")
         core = _native(shape, row, "core")
-        kind = row["kind"]
+        kind = ruling["kind"] if ruling else row["kind"]
         donor, receiver = row["donor_xy"], row["receiver_xy"]
         linked = True
     else:
         if kind not in COLOURS:
             raise ValueError("Specify the kind when supplying a mask")
         selection = _mask(mask, shape)
-    result, info, svg = colour_patch.restore(
-        rgba,
-        selection,
-        kind,
-        donor_xy=donor,
-        receiver_xy=receiver,
-        protected=lock,
-        core=core,
-        linked=linked,
-    )
+    renderer = colour_patch.restore
+    if ruling or compare or localized:
+        from . import colour_trials
+
+        renderer = colour_trials.restore
+    if localized is not None and kind == "bleed":
+        from . import host_trial
+
+        donor, receiver = localized["donor"], localized["receiver"]
+        result, info, svg = host_trial.repair(rgba, selection, receiver, donor, locked=lock)
+    else:
+        result, info, svg = renderer(
+            rgba,
+            selection,
+            kind,
+            donor_xy=donor,
+            receiver_xy=receiver,
+            protected=lock,
+            core=core,
+            linked=linked,
+        )
+    if localized is not None:
+        info["localization"] = localized
+    if ruling:
+        info["judgement"] = ruling
     changed = np.any(result != rgba, axis=2)
+    if (
+        np.any(changed & ~selection)
+        or (lock is not None and np.any(changed & lock))
+        or not np.array_equal(result[..., 3], rgba[..., 3])
+    ):
+        raise ValueError("The rendered result exceeded its approved area")
     x, y, r, b = info["box"]
     sl = np.s_[y:b, x:r]
     info.update(

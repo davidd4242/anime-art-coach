@@ -8,6 +8,8 @@ Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, i
 
 ## Character and rendering studies
 
+[Round 25 · Visual colour review](docs/VISUAL-COLOUR.md#english) separates material and illumination from pigment errors. Compare local SVG repairs and check their rendered effects.
+
 [Round 24 · Local colour repairs](docs/COLOUR-REPAIRS.md#english) locates spots, colour bleed and contaminated shadows. Repair one confirmed selection and compare the PNG, SVG and change mask.
 
 [Optional experiment · Contact advice](docs/CONTACT-ADVICE.md#english) reviews previously undecided seams in a separate report.

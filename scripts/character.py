@@ -47,15 +47,35 @@ def parser():
 
     p = action("scan-colour", "只读检查色斑、串色和阴影污染，输出定位图及原尺寸蒙版")
     arguments(p, "source", "output")
+    p = action("colour-cards", "为 Codex 或本机视觉模型制作不带预测类别的原图和局部观察卡")
+    arguments(p, "source", "output")
+    p.add_argument("--all", dest="all_cards", action="store_true", help="全部候选都交给视觉模型")
+    p = action("judge-colour", "独立判读材质、光影和污染成因，输出复核结论，不直接改色")
+    arguments(p, "source", "cards", "output")
+    reader = p.add_mutually_exclusive_group(required=True)
+    reader.add_argument("--answers", type=Path, help="与这批图卡绑定的 Codex 观察 JSON")
+    reader.add_argument("--local-vision", help="已安装的本地视觉模型名称及标签，仅回环地址")
+    reader.add_argument("--offline", action="store_true", help="不请求视觉模型，保留待复核项")
+    p.add_argument("--vision-port", type=int, default=11434)
+    p = action("localize-colour", "根据整图观察的局部范围、异色内点和完好取色点生成只读提案")
+    arguments(p, "source", "output")
+    p.add_argument("--kind", required=True, choices=("spot", "bleed", "shadow"))
+    p.add_argument("--box", required=True, type=int, nargs=4, metavar=("L", "T", "R", "B"))
+    p.add_argument("--point", required=True, type=int, nargs=2, metavar=("X", "Y"))
+    p.add_argument("--receiver", required=True, type=int, nargs=2, metavar=("X", "Y"))
+    p.add_argument("--donor", type=int, nargs=2, metavar=("X", "Y"))
     p = action("fix-colour", "依照已确定的单一问题，修复副本并保留原图、改动范围和局部 SVG")
     arguments(p, "source", "output")
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument("--candidate", help="在原图上重新核验 scan-colour 给出的候选 ID")
     target.add_argument("--mask", type=Path, help="原尺寸黑白 PNG，白色为允许修改的范围")
+    target.add_argument("--proposal", type=Path, help="本次要修复的 localize-colour 提案目录")
     p.add_argument("--kind", choices=("spot", "bleed", "shadow"), help="指定蒙版时必填")
     p.add_argument("--donor", type=int, nargs=2, metavar=("X", "Y"), help="串色的供色侧内点")
     p.add_argument("--receiver", type=int, nargs=2, metavar=("X", "Y"), help="受染侧干净内点")
     p.add_argument("--edit-lock", type=Path, help="原尺寸灰度 PNG，非零像素禁止修改")
+    p.add_argument("--review", type=Path, help="选定 judge-colour 中一个 ready 的 ID，并比较修复方案")
+    p.add_argument("--compare", action="store_true", help="在已给定位置比较同面补色、保明度或反混色")
     p = action("inspect", "只读原稿，输出原尺寸部位、骨架、发束、层序、受力与明暗证据", models=True)
     arguments(p, "source", "output")
     p.add_argument("--mechanics", action="store_true", help="加做衣料平面应力和惯性假设分析")
@@ -343,6 +363,28 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd == "colour-cards":
+        from character_kit import colour_cards
+
+        return colour_cards.prepare(a.source, a.output, all_cards=a.all_cards)
+    if cmd == "judge-colour":
+        from character_kit import colour_ruling
+
+        return colour_ruling.judge(
+            a.source,
+            a.cards,
+            a.output,
+            answers=a.answers,
+            offline=a.offline,
+            model=a.local_vision,
+            port=a.vision_port,
+        )
+    if cmd == "localize-colour":
+        from character_kit import colour_localize
+
+        return colour_localize.prepare(
+            a.source, a.output, kind=a.kind, box=a.box, point=a.point, receiver=a.receiver, donor=a.donor
+        )
     if cmd in ("scan-colour", "fix-colour"):
         from character_kit import colour_jobs
 
@@ -357,6 +399,9 @@ def run(a):
             donor=a.donor,
             receiver=a.receiver,
             edit_lock=a.edit_lock,
+            review_dir=a.review,
+            compare=a.compare,
+            proposal=a.proposal,
         )
     if cmd == "advise-occlusion":
         from character_kit import contact_advice

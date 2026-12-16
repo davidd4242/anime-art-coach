@@ -8,6 +8,8 @@
 
 ## 角色与画法工具
 
+[第 25 轮 · 光影分层与视觉复核](docs/VISUAL-COLOUR.md) 让 Codex 先看部位与光影，再判断错色原因。修复前比较多种候选并检查原有明暗、墨线和保护范围。
+
 [第 24 轮 · 局部改色](docs/COLOUR-REPAIRS.md) 用 `scan-colour` 找色斑、串色和阴影污染，用 `fix-colour` 按选定位置输出 PNG、SVG 与改动蒙版。
 
 [可选实验 · 同画交界建议](docs/CONTACT-ADVICE.md) 只补看第六版仍未定的交界，原工程保持只读。
