@@ -110,7 +110,7 @@ def judge(source, question_dir, output, *, answers=None, offline=False, model=No
     }
 
 
-def selected(rgba, digest, directory, key):
+def verified(rgba, digest, directory):
     """Recompute masks, eligibility and visual consensus. Never trust a stored state."""
     saved = cards.json_file(Path(directory) / "judgement.json")
     expected = {
@@ -170,7 +170,11 @@ def selected(rgba, digest, directory, key):
     for entry, fixed in zip(decisions, saved["entries"], strict=True):
         if not isinstance(fixed, dict) or cards._digest(entry) != cards._digest(fixed):
             raise ValueError("Decision changed since review")
-    for row, entry in zip(rows, decisions, strict=True):
+    return list(zip(rows, decisions, strict=True))
+
+
+def selected(rgba, digest, directory, key):
+    for row, entry in verified(rgba, digest, directory):
         if entry["id"] != key:
             continue
         if entry["state"] != "ready":

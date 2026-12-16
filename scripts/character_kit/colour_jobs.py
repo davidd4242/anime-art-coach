@@ -123,7 +123,9 @@ def scan(source, output):
             report["candidates"].append(data)
             col = COLOURS[row["kind"]]
             draw.rectangle((x, y, r - 1, b - 1), outline=col, width=max(1, max(w, h) // 750))
-            tag = f"{j} {row['kind']}" + (" ?" if row["review_only"] else "")
+            pending = row.get("offline_state") != "ready" if "offline_state" in row else row["review_only"]
+            data["review_only"] = pending
+            tag = f"{j} {row['kind']}" + (" ?" if pending else "")
             p = (min(x, max(0, w - 69)), y - 16 if y >= 16 else min(b, h - 15))
             draw.rectangle(draw.textbbox(p, tag), fill=col)
             draw.text(p, tag, fill="white")
@@ -185,6 +187,8 @@ def fix(
             if len(matches) != 1:
                 raise ValueError("Candidate does not match this original and detector")
             row = matches[0]
+            if row["kind"] == "bleed" and row.get("offline_state", "ready") != "ready":
+                raise ValueError("This spill needs review or an explicit approved mask")
         selection = _native(shape, row, "mask")
         core = _native(shape, row, "core")
         kind = ruling["kind"] if ruling else row["kind"]
@@ -195,11 +199,15 @@ def fix(
             raise ValueError("Specify the kind when supplying a mask")
         selection = _mask(mask, shape)
     renderer = colour_patch.restore
-    if ruling or compare or localized:
+    if ruling or compare or localized or (linked and kind == "bleed"):
         from . import colour_trials
 
         renderer = colour_trials.restore
-    if localized is not None and kind == "bleed":
+    if linked and row["source"] == "reciprocal_seam":
+        from . import host_trial
+
+        result, info, svg = host_trial.repair(rgba, core, receiver, donor, locked=lock)
+    elif localized is not None and kind == "bleed":
         from . import host_trial
 
         donor, receiver = localized["donor"], localized["receiver"]

@@ -47,6 +47,11 @@ def parser():
 
     p = action("scan-colour", "只读检查色斑、串色和阴影污染，输出定位图及原尺寸蒙版")
     arguments(p, "source", "output")
+    p = action("fix-spills", "整图核对串色方向，在副本合并所有可信串色修复")
+    arguments(p, "source", "output")
+    p.add_argument("--review", type=Path, help="重查判读记录，未指定时直接离线分析原图")
+    p.add_argument("--candidate", action="append", help="仅处理列出的可信串色 ID，可重复指定")
+    p.add_argument("--edit-lock", type=Path, help="原尺寸灰度 PNG，非零像素禁止修改")
     p = action("colour-cards", "为 Codex 或本机视觉模型制作不带预测类别的原图和局部观察卡")
     arguments(p, "source", "output")
     p.add_argument("--all", dest="all_cards", action="store_true", help="全部候选都交给视觉模型")
@@ -363,6 +368,12 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd == "fix-spills":
+        from character_kit import spill_job
+
+        return spill_job.fix(
+            a.source, a.output, review_dir=a.review, candidates=a.candidate, edit_lock=a.edit_lock
+        )
     if cmd == "colour-cards":
         from character_kit import colour_cards
 

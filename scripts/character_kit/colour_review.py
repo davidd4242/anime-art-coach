@@ -21,6 +21,7 @@ from . import (
     pigment_margin,
     pigment_model,
     shade_planes,
+    spill_faces,
     spill_unmix,
     stroke_support,
 )
@@ -290,6 +291,14 @@ def inspect(scene, rgba, item):
     pigment = pigment_light.assess(*signals, planes)
     edge = boundary_evidence.assess(*signals, region.donor, region.receiver)
     shape, inner, trace = _refine(region, edge, item["kind"])
+    ownership = item["evidence"].get("ownership", {})
+    if item["source"] == "reciprocal_seam":
+        shape, inner = region.mask, region.core
+        trace.update(added_core=0, added_observation=0)
+    elif ownership.get("strong") and item["kind"] == "bleed" and item["source"] != "ink_crossing":
+        shape, inner = spill_faces.extend(f, shape, inner, region.donor, region.receiver)
+        trace["added_core"] = int((inner & ~region.core).sum())
+        trace["added_observation"] = int((shape & ~mask).sum())
     # An inferred bank is evidence, not an alternative source of truth.
     mix = {}
     if item["kind"] == "bleed":
@@ -424,6 +433,7 @@ def _reserve(frame, hypotheses, accepted):
             and x["donor_xy"] is not None
         )
         or _second_look(x)
+        or _dark_return(x)
     ]
     seen = list(accepted)
     for p in sorted(candidates, key=lambda x: -x["confidence"]):
@@ -434,25 +444,32 @@ def _reserve(frame, hypotheses, accepted):
             continue
         if colour_defects._is_fold(frame, p, row) or colour_defects._glint(p["values"]):
             continue
+        extra = p["confidence"] < 0.78 and not _second_look(p)
         if row["evidence"]["direction"]["reason"] in ("ambiguous_direction", "reversed_direction"):
             continue
         if row["evidence"]["core_ratio"] < 0.62 or row["evidence"]["intent"]["reason"] in HARD_KEEP:
             continue
         row.update(review_only=True, secondary=True)
+        if extra:
+            row["weak_return"] = True
         seen.append(row)
-        yield row
+        yield spill_faces.orient(frame, row)
 
 
 def find(rgba, *, include_reserve=True):
     """Freeze observations before seeing any visual answers or clean references."""
     f = Frame.read(rgba)
     vectors = list(pigment_evidence.features(f))
-    primary = colour_defects.select(f, vectors)
+    primary = colour_defects.select(f, vectors, rgba=rgba)
     out = [inspect(f, rgba, row) for row in primary]
     if include_reserve:
         for row in _reserve(f, vectors, primary):
             q = inspect(f, rgba, row)
             evidence = q["layers"]
+            if row.get("weak_return"):
+                if _supported_return(q):
+                    out.append(q)
+                continue
             if row["kind"] == "shadow":
                 if evidence["geometry"].get("coherent", 0) >= 0.8 and (
                     evidence["lighting"]["supported"]
@@ -474,6 +491,35 @@ def find(rgba, *, include_reserve=True):
             ):
                 out.append(q)
     return sorted(out, key=lambda r: (r["box"][1], r["box"][0], r["kind"]))
+
+
+def _dark_return(item):
+    """A dark pigment mixed into a coloured surface can be split into short ink ridges."""
+    f = item["values"]
+    return (
+        item["confidence"] >= 0.15
+        and item["probabilities"]["bleed"] > 0.99
+        and item["donor_xy"] is not None
+        and f[pigment_evidence.COLOUR_FIT] > 0.83
+        and f[pigment_evidence.CHROMA_SHIFT] > 6
+        and f[pigment_evidence.LIGHT_SHIFT] < -5
+    )
+
+
+def _supported_return(row):
+    ev = row["evidence"]
+    detail = row["layers"]
+    return bool(
+        row["kind"] == "bleed"
+        and ev.get("ownership", {}).get("strong")
+        and ev["intent"]["reason"] == "isolated_spot"
+        and ev["pixel_support"] >= 0.95
+        and detail["geometry"].get("coherent", 0) > 0.9
+        and detail["mixing"].get("supported")
+        and detail["mixing"].get("axis_fraction", 0) > 0.9
+        and row["core"].sum() > 0.85 * row["mask"].sum()
+        and detail["crossing"]["reason"] in ("consistent_profiles", "mixed_profiles")
+    )
 
 
 def _mixture_support(row):
@@ -507,6 +553,26 @@ def _two_bank_agreement(row):
     )
 
 
+def _supported_spill(row):
+    """A high precision, independent contact check for a slightly detached brush stroke."""
+    evidence = row["evidence"]
+    owner = evidence.get("ownership", {})
+    mix = row["layers"]["mixing"]
+    return bool(
+        row["kind"] == "bleed"
+        and owner.get("strong")
+        and (row["confidence"] or 0) >= 0.97
+        and not row.get("secondary")
+        and row["probabilities"].get("bleed", 0) >= 0.98
+        and evidence.get("intent", {}).get("reason") == "isolated_spot"
+        and row["layers"]["geometry"].get("coherent", 0) >= 0.75
+        and mix.get("axis_fraction", 0) >= 0.90
+        and mix.get("fraction", 0) >= 0.54
+        and mix.get("supported")
+        and row["core"].sum() >= 0.80 * row["mask"].sum()
+    )
+
+
 def _hard_restriction(row, vote=None):
     ev = row["evidence"]
     light = row["layers"]["pigment"]
@@ -537,12 +603,28 @@ def _hard_restriction(row, vote=None):
     ):
         return "ambiguous_dark_bank"
     if row["kind"] == "bleed":
+        if row["source"] == "reciprocal_seam":
+            return None if row["core"].any() else "empty_core"
+        if ev.get("ownership", {}).get("margin", 0) < -0.22:
+            return "disputed_direction"
         if row["donor_xy"] is None or row["receiver_xy"] is None:
             return "missing_faces"
+        # An isolated tint can follow the mixing axis by accident. Without
+        # a connected source, require a reliable inversion or clear evidence
+        # of the donor on the other side of the ink. A weak extended rim
+        # without that separation stays read-only.
+        owner = ev.get("ownership", {})
+        if owner and not ev.get("direction", {}).get("bleed"):
+            across = owner.get("across", 0)
+            if layers["mixing"].get("score", 0) < 0.25 and across < 0.30:
+                return "inconclusive_mixture"
+            if across <= 0 and layers["geometry"].get("added_core", 0) and ev.get("core_ratio", 0) < 0.85:
+                return "unconfirmed_fringe"
         if (
             boundary["reason"] == "mixed_profiles"
             and ev.get("shade", {}).get("shadow")
             and layers["mixing"].get("score", 0) < 0.25
+            and not (_supported_spill(row) and ev["ownership"]["across"] > 0.05)
         ):
             return "ambiguous_source_at_shadow"
         if boundary["reason"] in (
@@ -566,6 +648,7 @@ def _hard_restriction(row, vote=None):
                 _mixture_support(row)
                 and (
                     corroborated
+                    or _supported_spill(row)
                     or ev.get("direction", {}).get("bleed")
                     or (vote and _two_bank_agreement(row))
                 )
@@ -650,6 +733,19 @@ def decide(row, vote=None):
                 return kind, "review", "visual_conflict"
     if blocked:
         return kind, "review", blocked
+    if row.get("weak_return") and _supported_return(row):
+        if vote and vote["issue"] == "bleed" and vote["confidence"] == "high":
+            return kind, "ready", "confirmed_contact"
+        return kind, "review", "incomplete_pigment_evidence"
+    if row["source"] == "reciprocal_seam":
+        measured = row["evidence"]
+        if measured["fraction"] >= 0.9 and measured["sections"] >= 12:
+            return kind, "ready", "reciprocal_surface_contact"
+        if vote and vote["issue"] == "bleed" and vote["confidence"] == "high":
+            return kind, "ready", "confirmed_exchange"
+        return kind, "review", "short_seam"
+    if _supported_spill(row):
+        return kind, "ready", "consistent_surface_contact"
     if vote and _two_bank_agreement(row) and (compatible or vote["issue"] == "bleed"):
         return kind, "ready", "observed_mixture_on_host"
     if (

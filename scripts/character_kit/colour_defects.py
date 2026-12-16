@@ -12,10 +12,12 @@ from . import (
     pigment_evidence,
     pigment_margin,
     pigment_model,
+    reciprocal_seam,
     shadow_evidence,
     spill_direction,
+    spill_faces,
 )
-from .pigment_scan import Frame, bounds, distance, grow, norm, surface
+from .pigment_scan import bounds, distance, grow, norm, surface
 
 MIN_SCORE = 0.975
 
@@ -328,7 +330,7 @@ def _narrow_spills(frame, proposals, accepted):
         yield row
 
 
-def select(frame, proposals):
+def select(frame, proposals, *, rgba=None):
     pigment_model.rank(proposals)
     qualified = [
         p for p in proposals if p["confidence"] >= MIN_SCORE or (p["confidence"] > 0.87 and _two_faces(p))
@@ -337,7 +339,7 @@ def select(frame, proposals):
     qualified.sort(key=lambda i: (-i["confidence"] * i["mask"].sum() ** 0.35, i["box"]))
     # Resolve specific physical evidence before classifying compact
     # islands. One side of an ink crossing can itself look like a spot.
-    result = []
+    result = list(reciprocal_seam.detect(rgba, frame)) if rgba is not None else []
     for detector in (colour_seam, colour_haze):
         for item in detector.detect(frame):
             if not any(pigment_model.overlap(item, old) > 0.30 for old in result):
@@ -372,12 +374,24 @@ def select(frame, proposals):
             continue
         result.append(reviewed)
     result.extend(_narrow_spills(frame, proposals, result))
+    for row in result:
+        if row["source"] != "reciprocal_seam":
+            spill_faces.orient(frame, row)
     return sorted(result, key=lambda a: (a["box"][1], a["box"][0], a["kind"]))
 
 
 def find(rgba):
-    frame = Frame.read(rgba)
-    return select(frame, list(pigment_evidence.features(frame)))
+    # The lightweight scan and the reviewed workflow must agree on
+    # coordinates, sampling direction and the pre-review candidate ID.
+    from . import colour_review
+
+    rows = []
+    for row in colour_review.find(rgba):
+        _, state, reason = colour_review.decide(row)
+        data = {k: v for k, v in row.items() if k != "maps"}
+        data.update(offline_state=state, offline_reason=reason)
+        rows.append(data)
+    return rows
 
 
 def plane(shape, item):

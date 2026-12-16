@@ -70,3 +70,16 @@ python scripts/character.py fix-colour generated.png repair --proposal proposal
 For a missed region use the `localize-colour` example above. A person or authorized whole-image reviewer supplies native coordinates for a half-open box, an interior point and a clean receiving sample. Only spills need a donor. Inspect `outline.png` and the proposed mask before explicitly selecting it with `fix-colour --proposal`. This route requires a reliable dark seam for a spill and can decline unidentifiable cases. A visual vote describes the perceived issue. Independent local evidence selects the sampling layer. The two can disagree without authorizing a wider write.
 
 Use Python 3.11 with `requirements-studio.txt`. Run the three commands at the top with new output directories. Codex can read the full view, material context, unmarked crop and lightness panel before filling a copy of the template. The ballot separates surface, illumination, cause, confidence and a short reason. Use `--offline` for analytical decisions without visual votes or `--local-vision model:tag` for an explicitly installed local model. No model can widen the mask by voting. Only the explicitly selected ready ID can create a repaired copy. Use `--compare` with an exact binary mask when the location is known. Check the rendered PNG, change mask and trial diagnostics. Evidence maps are local crops positioned by `evidence_box`. Empty lighting maps mean unsupported inference when the support flag is false. Integrity hashes detect accidental changes and do not attest reviewer identity.
+
+## 第 26 轮整图串色修复
+
+```sh
+python scripts/character.py fix-spills input.png repaired
+python scripts/character.py fix-spills input.png reviewed --review review --edit-lock protect.png
+```
+
+第一条在本机从整图重新寻找串色。第二条使用当前版本的 judge-colour 记录，核对原图摘要、区域、判读及权限，锁定 protect.png 非零范围。可重复传入 `--candidate ID` 来选择部分已确认的串色。省略时只处理判定为 ready 的串色。原图不变，输出目录须为新目录。不同版本的判读和旧 ID 请从原图重新生成。
+
+处理时比较接触色、隔线取色和色彩变化，检查是否把供色端与受染面认反。双侧交换颜色时沿同一条描线分别定位。不确定的褶影、渐变和装饰可能保留待复核。不自动修复其他类别。多处始终从同一原图计算，同一像素若出现不同的写入要求则跳过冲突项。
+
+结果在 result.png，changed.png 只记录实际改动，permission.png 是可写范围。spills.json 记录每处状态和取色点。发生改动时生成局部 patches 和整图 overlay.svg。透明素材以 PNG 为准。本功能不能保证所有跨画风样本都准确，使用前请查看改动图。
