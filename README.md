@@ -4,9 +4,11 @@
 
 **减淡一条多余的亮纹，别把膝盖的转面也抹掉。** Anime Art Coach 是一套本地立绘后处理与视觉复核工具：输入已有的 PNG 或 JPG，输出原尺寸 PNG，并把底色、阴影、高光和描线分开，方便回看每一处改动。
 
-可以直接用 Python 运行，也可以让 Codex 或 DeepSeek Harness（DSH）运行工具、定位局部、对照结果。默认渲染在本地 CPU 上完成，不需要 API 密钥，不会训练模型，也不提供从文字生成新图的功能。
+可以直接用 Python 运行，也可以让 Codex 或 DeepSeek Harness（DSH）运行工具、定位局部、对照结果。默认渲染在本地 CPU 上完成，不需要 API 密钥，默认推理不训练模型。新图由外部生图工具提供。可选的训练脚本只读取本机数值特征表。
 
 ## 角色与画法工具
+
+[第 24 轮 · 局部改色](docs/COLOUR-REPAIRS.md) 用 `scan-colour` 找色斑、串色和阴影污染，用 `fix-colour` 按选定位置输出 PNG、SVG 与改动蒙版。
 
 [可选实验 · 同画交界建议](docs/CONTACT-ADVICE.md) 只补看第六版仍未定的交界，原工程保持只读。
 

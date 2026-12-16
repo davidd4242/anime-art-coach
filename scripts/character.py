@@ -45,6 +45,17 @@ def parser():
         )
         p.add_argument("--layers", type=Path, help="同一成图的可见图层目录，用于细节版")
 
+    p = action("scan-colour", "只读检查色斑、串色和阴影污染，输出定位图及原尺寸蒙版")
+    arguments(p, "source", "output")
+    p = action("fix-colour", "依照已确定的单一问题，修复副本并保留原图、改动范围和局部 SVG")
+    arguments(p, "source", "output")
+    target = p.add_mutually_exclusive_group(required=True)
+    target.add_argument("--candidate", help="在原图上重新核验 scan-colour 给出的候选 ID")
+    target.add_argument("--mask", type=Path, help="原尺寸黑白 PNG，白色为允许修改的范围")
+    p.add_argument("--kind", choices=("spot", "bleed", "shadow"), help="指定蒙版时必填")
+    p.add_argument("--donor", type=int, nargs=2, metavar=("X", "Y"), help="串色的供色侧内点")
+    p.add_argument("--receiver", type=int, nargs=2, metavar=("X", "Y"), help="受染侧干净内点")
+    p.add_argument("--edit-lock", type=Path, help="原尺寸灰度 PNG，非零像素禁止修改")
     p = action("inspect", "只读原稿，输出原尺寸部位、骨架、发束、层序、受力与明暗证据", models=True)
     arguments(p, "source", "output")
     p.add_argument("--mechanics", action="store_true", help="加做衣料平面应力和惯性假设分析")
@@ -332,6 +343,21 @@ def parser():
 
 def run(a):
     cmd = a.command
+    if cmd in ("scan-colour", "fix-colour"):
+        from character_kit import colour_jobs
+
+        if cmd == "scan-colour":
+            return colour_jobs.scan(a.source, a.output)
+        return colour_jobs.fix(
+            a.source,
+            a.output,
+            candidate=a.candidate,
+            mask=a.mask,
+            kind=a.kind,
+            donor=a.donor,
+            receiver=a.receiver,
+            edit_lock=a.edit_lock,
+        )
     if cmd == "advise-occlusion":
         from character_kit import contact_advice
 

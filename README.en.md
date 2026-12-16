@@ -4,9 +4,11 @@
 
 **Soften a distracting highlight without flattening the knee.** Anime Art Coach is a local post-processing and visual review tool for anime illustrations. Give it an existing PNG or JPEG. It returns a full-size PNG and separate base-color, shadow, highlight, and line layers so you can see what changed.
 
-Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, inspect a region, and compare the results. The default renderer runs on your CPU and needs no API key. It neither trains a model nor generates new images from text.
+Run it directly from Python, or ask Codex or DeepSeek Harness (DSH) to run it, inspect a region, and compare the results. The default renderer runs on your CPU and needs no API key. Inference needs no training. Supply generated images from a separate image generator. An optional training script works from local numeric feature tables.
 
 ## Character and rendering studies
+
+[Round 24 · Local colour repairs](docs/COLOUR-REPAIRS.md#english) locates spots, colour bleed and contaminated shadows. Repair one confirmed selection and compare the PNG, SVG and change mask.
 
 [Optional experiment · Contact advice](docs/CONTACT-ADVICE.md#english) reviews previously undecided seams in a separate report.
 

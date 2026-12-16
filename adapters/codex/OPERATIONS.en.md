@@ -1,5 +1,7 @@
 # Codex operating guide
 
+Use [scan-colour and fix-colour](../../docs/COLOUR-REPAIRS.md#english) for spots, spills or shadow contamination. Keep source art intact and select one confirmed area. Use fresh 2D anime generations for acceptance. Authorized human artwork may inform local training, analysis and style references. Keep controlled scores separate from prompted visual examples.
+
 For cross-style occlusion, run [review-occlusion](../../docs/NATIVE-OCCLUSION.md#english) on a bound version 5 scene. Keep ownership errors, reversed results and abstentions distinct. Do not score group membership or indirect paths as direct contacts.
 
 For whole-image reassessment, follow the [scene workflow](../../docs/WHOLE-SCENE.md#english). Bind the original scene observation before reviewing segmentations. Respect local-only permissions, keep evaluation questions outside inference and use the same verified scene for localization and confirmation.
