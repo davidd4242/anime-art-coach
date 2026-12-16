@@ -27,6 +27,9 @@ class Support(unittest.TestCase):
         old = (wrong, None, ~mask, 0.5)
         correct = paint_support.contacted_bank(frame, mask, old)
         self.assertIsNotNone(correct)
+        self.assertTrue(paint_support.agree(frame, mask, old, correct, (10, 23), (32, 23)))
+        self.assertFalse(paint_support.agree(frame, mask, old, correct, (32, 23), (10, 23)))
+        self.assertFalse(paint_support.agree(frame, mask, old, correct, (10, 23), (24, 23)))
         np.testing.assert_allclose(np.median(correct[0][mask], axis=0), [35, 13, 16], atol=0.01)
         self.assertIsNone(paint_support.contacted_bank(frame, mask, correct))
         frame.ink[:] = ~mask

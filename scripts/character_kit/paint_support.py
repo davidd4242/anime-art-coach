@@ -41,6 +41,17 @@ def contacted_bank(frame, mask, previous):
     return candidate
 
 
+def agree(frame, mask, wide, near, donor, receiver):
+    """Both measured colours must agree with the proposed direction."""
+    for point, fit in ((donor, wide), (receiver, near)):
+        x, y = point
+        if frame.ink[y, x] or not frame.valid[y, x] or mask[y, x]:
+            return False
+        if norm(frame.lab[y, x] - np.median(fit[0][mask], axis=0)) > 6:
+            return False
+    return True
+
+
 def _tangent_pairs(inside, outside, alpha, residual, darkness):
     """Opposite endpoints must have the same shade. Slices never wrap around."""
     h, w = inside.shape

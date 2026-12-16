@@ -8,13 +8,14 @@ from . import (
     colour_haze,
     colour_seam,
     paint_intent,
+    paint_support,
     pigment_evidence,
     pigment_margin,
     pigment_model,
     shadow_evidence,
     spill_direction,
 )
-from .pigment_scan import Frame, bounds, distance, norm, surface
+from .pigment_scan import Frame, bounds, distance, grow, norm, surface
 
 MIN_SCORE = 0.975
 
@@ -281,6 +282,52 @@ def _glint(values):
     )
 
 
+def _narrow_spills(frame, proposals, accepted):
+    """A narrow receiving face can lose the outer-ring vote to a larger neighbour."""
+    plateaux = [p for p in proposals if p["source"] == "plateau" and _two_faces(p)]
+    for p in proposals:
+        if p["source"] != "spill" or not _two_faces(p):
+            continue
+        if any(pigment_model.overlap(p, old) > 0.30 for old in accepted):
+            continue
+        if not any(pigment_model.overlap(p, other) >= 0.85 for other in plateaux):
+            continue
+        row = _resolve(frame, p)
+        ev = row["evidence"]
+        if (
+            row["kind"] != "bleed"
+            or row["donor_xy"] is None
+            or ev["conflict"]
+            or not ev["direction"]["bleed"]
+            or ev["core_ratio"] < 0.8
+            or ev["pixel_support"] < 0.95
+        ):
+            continue
+        window = row["context"]
+        part = frame.window(window)
+        mask = _place(row, window)
+        if (part.ink & grow(mask, 2)).sum() < 3 * part.pen:
+            continue
+        wide = surface(part, mask)
+        near = paint_support.contacted_bank(part, mask, wide)
+        if near is None:
+            continue
+        # Reverse only if both original witness points corroborate the swap.
+        donor, receiver = row["receiver_xy"], row["donor_xy"]
+        if not paint_support.agree(
+            part, mask, wide, near, np.subtract(donor, window[:2]), np.subtract(receiver, window[:2])
+        ):
+            continue
+        ev["direction"] = {
+            **ev["direction"],
+            "reason": "direct_contact",
+            "donor_xy": np.subtract(donor, window[:2]).tolist(),
+            "receiver_xy": np.subtract(receiver, window[:2]).tolist(),
+        }
+        row.update(source="narrow_spill", donor_xy=donor, receiver_xy=receiver, review_only=False)
+        yield row
+
+
 def select(frame, proposals):
     pigment_model.rank(proposals)
     qualified = [
@@ -324,6 +371,7 @@ def select(frame, proposals):
         if _is_fold(frame, item, reviewed):
             continue
         result.append(reviewed)
+    result.extend(_narrow_spills(frame, proposals, result))
     return sorted(result, key=lambda a: (a["box"][1], a["box"][0], a["kind"]))
 
 

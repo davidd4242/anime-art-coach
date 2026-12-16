@@ -12,6 +12,7 @@ import svg_repair
 from . import (
     colour_haze,
     colour_seam,
+    paint_support,
     pigment_evidence,
     shadow_restore,
     spill_direction,
@@ -247,6 +248,10 @@ def restore(
     # A single coherent field may safely continue through a stain, while
     # the more specialized estimate remains useful for complex shading.
     fit = None if special else surface(frame, chosen)
+    if fit is not None and kind == "bleed" and receiver_xy is not None:
+        near = paint_support.contacted_bank(frame, chosen, fit)
+        if near is not None and paint_support.agree(frame, chosen, fit, near, donor, receiver):
+            fit = near
     if fit is not None:
         field, _, support, sigma = fit
         if kind == "shadow" and abs(np.median((raw - field)[chosen, 0])) > max(
